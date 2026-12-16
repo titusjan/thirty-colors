@@ -75,3 +75,30 @@ def to_hex(rgb):
 def clip_lrgb(lrgb):
     """Clamp linear RGB channels to 0..1 and convert to gamma-encoded sRGB."""
     return tuple(_gam(min(max(x, 0.0), 1.0)) for x in lrgb)
+
+
+def in_gamut(lrgb, eps=1e-4):
+    return all(-eps <= x <= 1 + eps for x in lrgb)
+
+
+def gamut_map_oklch(L, C, H, tol=1e-5):
+    """Bring an OKLCH color into sRGB by lowering only its chroma (hue and lightness are kept).
+
+    This is the chroma-reduction idea of the CSS Color 4 gamut mapping, done with a plain
+    bisection on chroma. Returns gamma-encoded sRGB in 0..1.
+    """
+    if L >= 1:
+        return (1.0, 1.0, 1.0)
+    if L <= 0:
+        return (0.0, 0.0, 0.0)
+    lrgb = oklch_to_lrgb(L, C, H)
+    if in_gamut(lrgb):
+        return clip_lrgb(lrgb)
+    lo, hi = 0.0, C
+    while hi - lo > tol:
+        mid = (lo + hi) / 2
+        if in_gamut(oklch_to_lrgb(L, mid, H), eps=0):  # strict, so clamping changes nothing
+            lo = mid
+        else:
+            hi = mid
+    return clip_lrgb(oklch_to_lrgb(L, lo, H))

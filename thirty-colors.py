@@ -5,12 +5,14 @@ Run:      uv run thirty-colors.py   (opens http://localhost:8080)
 """
 import json
 import math
+import random
+import time
 from pathlib import Path
 
 import plotly.graph_objects as go
 from nicegui import ui
 
-from color_models import MODELS, clip_lrgb, oklch_to_lrgb, rgb_to_oklch, to_hex, oklch_to_rgb
+from color_models import MODELS, gamut_map_oklch, oklch_to_rgb, rgb_to_oklch, to_hex
 
 ROWS = ['Pastel', 'Vivid', 'Earth']
 NCOL = 9
@@ -36,6 +38,8 @@ state = _load()
 sel = {'row': 'Vivid', 'col': 0}
 ui_refs = {}
 busy = {'on': False}  # suppresses change events while controls are being filled in
+plots_due = {'dirty': False, 't': 0.0}  # plots are redrawn once edits pause (see plot_timer)
+PLOT_DELAY = 0.3  # seconds without changes before the plots are redrawn
 
 def oklch(r, c):
     return state['colors'][f'{r},{c}']
@@ -45,16 +49,16 @@ def rgb_of(r, c):
     L, C, H = oklch(r, c)
     return oklch_to_rgb(H, C, L * 100)
 
-def clipped_rgb(r, c):
-    L, C, H = oklch(r, c)
-    return clip_lrgb(oklch_to_lrgb(L, C, H))
+def mapped_rgb(r, c):
+    """sRGB of the square, brought into gamut by lowering chroma if needed."""
+    return gamut_map_oklch(*oklch(r, c))
 
 def values(r, c):
     """(hue, a, b) of a square in the current model."""
     L, C, H = oklch(r, c)
     if state['model'] == 'OKLCH':
         return (H, C, L * 100)
-    v = MODELS[state['model']]['frm'](*clipped_rgb(r, c))
+    v = MODELS[state['model']]['frm'](*mapped_rgb(r, c))
     return v
 
 def set_values(r, c, v):
@@ -69,6 +73,11 @@ def set_values(r, c, v):
     state['colors'][f'{r},{c}'] = [round(x, 6) for x in new]
 
 def set_channel(squares, i, val):
+    if state['model'] != 'OKLCH':
+        n = sum(rgb_of(r, c) is None for r, c in squares)
+        if n:
+            ui.notify(f'{n} square(s) were outside sRGB; editing in {state["model"]} brought them '
+                      'into gamut (chroma reduced).', type='warning')
     for r, c in squares:
         v = list(values(r, c)); v[i] = val
         set_values(r, c, v)
@@ -128,7 +137,7 @@ def refresh():
         for c in range(NCOL):
             hx = pal[r][c]
             ring = 'outline: 3px solid #2563eb;' if (r, c) == (sel['row'], sel['col']) else ''
-            ui_refs['sq'][r, c].style(replace=f'background:{hx or HATCH};{ring}').props(f'title={hx or "outside sRGB"}')
+            ui_refs['sq'][r, c].style(replace=f'background:{hx or HATCH};{ring}').props(f'title="{hx or 'outside sRGB'}"')
     # Column hue controls show the selected row; row controls show the selected column.
     for c in range(NCOL):
         fill(ui_refs['hue'][c], values(sel['row'], c), 0)
@@ -137,7 +146,13 @@ def refresh():
             fill(ui_refs['row'][r][i], values(r, sel['col']), i)
     update_panel()
     busy['on'] = False
-    update_plots(pal)
+    plots_due.update(dirty=True, t=time.monotonic())
+
+def plot_timer():
+    """Redraw the plots only when the values have not changed for PLOT_DELAY seconds."""
+    if plots_due['dirty'] and time.monotonic() - plots_due['t'] >= PLOT_DELAY and ui_refs:
+        plots_due['dirty'] = False
+        update_plots(palette())
 
 def update_panel():
     p = ui_refs['panel']
@@ -148,9 +163,9 @@ def update_panel():
     p['title'].set_text(f'Selected: {r}, column {c + 1}')
     p['swatch'].style(replace=f'background:{hx or HATCH}')
     L, C, H = oklch(r, c)
-    lines = [f'**Hex** `{hx}`' if hx else '**Outside the sRGB gamut** (values below use the clipped color)',
+    lines = [f'**Hex** `{hx}`' if hx else f'**Outside the sRGB gamut**, shown in plots as `{to_hex(mapped_rgb(r, c))}` (chroma reduced)',
              f'**OKLCH (stored)** L {L * 100:.1f}, C {C:.3f}, H {H:.1f}']
-    crgb = rgb or clipped_rgb(r, c)
+    crgb = rgb or mapped_rgb(r, c)
     lines.append(f'**RGB** {", ".join(str(round(x * 255)) for x in crgb)}')
     for name in ('HSL', 'HSV'):
         m = MODELS[name]
@@ -160,25 +175,33 @@ def update_panel():
         fill(ctl, v, i)
 
 def update_plots(pal):
-    import random
-    rnd = random.Random(1)
+    """Line and scatter examples. Traces are shuffled (fixed seed) and overlap, so every color
+    ends up next to many others, not only its neighbors in the palette."""
     xs = [i / 10 for i in range(101)]
     for mode, rows, bg, fg in (('dark', ['Pastel', 'Vivid'], '#000000', '#ffffff'),
                                ('light', ['Earth', 'Vivid'], '#ffffff', '#000000')):
-        cols = [(f'{r} {c + 1}', pal[r][c] or to_hex(clipped_rgb(r, c))) for r in rows for c in range(NCOL)]
+        rnd = random.Random(1)  # same seed every redraw, so the plots don't jump around
+        cols = [(f'{r} {c + 1}', pal[r][c] or to_hex(mapped_rgb(r, c))) for r in rows for c in range(NCOL)]
+        rnd.shuffle(cols)
         layout = dict(paper_bgcolor=bg, plot_bgcolor=bg, font=dict(color=fg), showlegend=False,
                       margin=dict(l=40, r=10, t=30, b=30),
                       xaxis=dict(gridcolor='#808080', zeroline=False),
                       yaxis=dict(gridcolor='#808080', zeroline=False))
-        line = go.Figure([go.Scatter(x=xs, y=[math.sin(x + k * 0.35) + k * 0.3 for x in xs],
-                                     mode='lines', name=n, line=dict(color=h, width=2))
-                          for k, (n, h) in enumerate(cols)],
-                         layout=dict(layout, title=f'{mode.capitalize()} mode: {" + ".join(rows)}'))
-        sc = go.Figure([go.Scatter(x=[k % 6 + rnd.gauss(0, 0.35) for _ in range(25)],
-                                   y=[k // 6 + rnd.gauss(0, 0.35) for _ in range(25)],
-                                   mode='markers', name=n, marker=dict(color=h, size=8))
-                        for k, (n, h) in enumerate(cols)],
-                       layout=dict(layout, title=f'{mode.capitalize()} mode: scatter'))
+        lines = []
+        for n, h in cols:
+            # sum of two sines with random frequency and phase: smooth, crossing curves
+            f1, f2 = rnd.uniform(0.3, 0.8), rnd.uniform(0.9, 1.6)
+            p1, p2, amp = rnd.uniform(0, 6.3), rnd.uniform(0, 6.3), rnd.uniform(0.5, 1.0)
+            ys = [amp * math.sin(f1 * x + p1) + 0.4 * math.sin(f2 * x + p2) for x in xs]
+            lines.append(go.Scatter(x=xs, y=ys, mode='lines', name=n, line=dict(color=h, width=2)))
+        line = go.Figure(lines, layout=dict(layout, title=f'{mode.capitalize()} mode: {" + ".join(rows)}'))
+        points = []
+        for n, h in cols:
+            cx, cy = rnd.uniform(0, 3), rnd.uniform(0, 3)  # cluster centers close together: clusters overlap
+            points.append(go.Scatter(x=[rnd.gauss(cx, 0.4) for _ in range(25)],
+                                     y=[rnd.gauss(cy, 0.4) for _ in range(25)],
+                                     mode='markers', name=n, marker=dict(color=h, size=8)))
+        sc = go.Figure(points, layout=dict(layout, title=f'{mode.capitalize()} mode: scatter'))
         ui_refs['plots'][mode, 'line'].update_figure(line)
         ui_refs['plots'][mode, 'scatter'].update_figure(sc)
 
@@ -244,7 +267,9 @@ def build():
         for mode in ('dark', 'light'):
             for kind in ('line', 'scatter'):
                 ui_refs['plots'][mode, kind] = ui.plotly(go.Figure()).classes('w-full h-80')
+    ui.timer(0.1, plot_timer)
     refresh()
+    plots_due['t'] = 0.0  # draw the first plots right away
 
 ui.page_title('Palette editor')
 build()
