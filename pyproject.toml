@@ -7,3 +7,12 @@ dependencies = [
     "nicegui>=4.2.0",
     "plotly>=7.2.0",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
