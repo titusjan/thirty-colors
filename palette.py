@@ -1,7 +1,7 @@
 """Palette state and editing logic, independent of the user interface.
 
-Every square is stored as OKLCH [L (0..1), C, H (degrees)]. The color model (HSL, HSV, OKLCH)
-only changes how values are shown and edited, so switching models never changes a color.
+Every square is stored as OKLCH [lightness (0..1), chroma, hue (degrees)]. The color model (HSL,
+HSV, OKLCH) only changes how values are shown and edited, so switching models never changes a color.
 """
 import json
 import re
@@ -15,32 +15,69 @@ ROW_NAMES = ('Pastel', 'Vivid', 'Earth')
 NUM_COLUMNS = 9
 
 type Square = tuple[str, int]  # (row name, column index 0..NUM_COLUMNS-1)
-type Gradient = list[tuple[float, float, str | None]]  # (start 0..1, end 0..1, hex or None)
+type Gradient = list[tuple[float, float, str | None]]  # (start 0..1, end 0..1, hex or None if out of gamut)
+
+
+def all_squares() -> list[Square]:
+    """All squares, row by row."""
+    return [(row, col) for row in ROW_NAMES for col in range(NUM_COLUMNS)]
+
+
+def squares_in_row(row: str) -> list[Square]:
+    """The squares of one row, from left to right."""
+    return [(row, col) for col in range(NUM_COLUMNS)]
+
+
+def squares_in_column(col: int) -> list[Square]:
+    """The squares of one column, from top to bottom."""
+    return [(row, col) for row in ROW_NAMES]
 
 
 class Palette:
     """The colors of all squares (stored as OKLCH) plus the color model used to edit them."""
 
-    def __init__(self, oklch_by_square: dict[Square, list[float]] | None = None, color_model: str = 'OKLCH'):
+    def __init__(self, oklch_by_square: dict[Square, Triplet], color_model: str = 'OKLCH'):
+        missing = [f'{row} {col + 1}' for row, col in all_squares() if (row, col) not in oklch_by_square]
+        if missing:
+            raise ValueError(f'No color for square(s): {", ".join(missing)}')
+        self._oklch_by_square = {square: tuple(oklch_by_square[square]) for square in all_squares()}
+        self._color_model = 'OKLCH'
+        self.color_model = color_model  # the setter checks the name
+        self._dirty = False
+
+    @classmethod
+    def with_placeholder_colors(cls) -> Self:
+        """A palette with neutral placeholders only (evenly spaced hues, one lightness and chroma)."""
+        return cls({(row, col): (0.6, 0.1, col * 360 / NUM_COLUMNS) for row, col in all_squares()})
+
+    # ------------------------------------------------------------ properties
+    @property
+    def color_model(self) -> str:
+        """Name of the color model (a key of COLOR_MODELS) used to show and edit the colors."""
+        return self._color_model
+
+    @color_model.setter
+    def color_model(self, color_model: str) -> None:
+        """Set the color model; raises ValueError for an unknown name."""
         if color_model not in COLOR_MODELS:
             raise ValueError(f'Unknown color model: {color_model}')
-        self.color_model = color_model
-        # Neutral placeholders only (evenly spaced hues, one L and C) -- tune them yourself.
-        self.oklch_by_square: dict[Square, list[float]] = oklch_by_square or {
-            (row, col): [0.6, 0.1, col * 360 / NUM_COLUMNS] for row in ROW_NAMES for col in range(NUM_COLUMNS)}
-        self.dirty = False  # True when there are unsaved changes
+        self._color_model = color_model  # colors are stored in OKLCH, so nothing is converted
 
-    # ------------------------------------------------------------ squares
-    @staticmethod
-    def squares(row: str | None = None, col: int | None = None) -> list[Square]:
-        """All squares, or those of one row and/or one column."""
-        return [(row_name, col_index) for row_name in ROW_NAMES for col_index in range(NUM_COLUMNS)
-                if (row is None or row_name == row) and (col is None or col_index == col)]
+    @property
+    def dirty(self) -> bool:
+        """True when there are unsaved changes."""
+        return self._dirty
 
+    # ------------------------------------------------------------ colors of one square
     def oklch(self, row: str, col: int) -> Triplet:
-        """The stored OKLCH color (L 0..1, C, H degrees) of a square."""
-        lightness, chroma, hue = self.oklch_by_square[row, col]
-        return lightness, chroma, hue
+        """The stored OKLCH color (lightness 0..1, chroma, hue degrees) of a square."""
+        return self._oklch_by_square[row, col]
+
+    def set_oklch(self, row: str, col: int, oklch: Triplet) -> None:
+        """Store a new OKLCH color (lightness 0..1, chroma, hue degrees) for a square."""
+        lightness, chroma, hue = oklch
+        self._oklch_by_square[row, col] = (round(lightness, 6), round(chroma, 6), round(hue % 360, 6))
+        self._dirty = True
 
     def rgb(self, row: str, col: int) -> RGB | None:
         """sRGB 0..1, or None when outside the sRGB gamut."""
@@ -53,7 +90,8 @@ class Palette:
 
     def hex(self, row: str, col: int) -> str | None:
         """Hex code, or None when outside the sRGB gamut."""
-        return to_hex(self.rgb(row, col))
+        rgb = self.rgb(row, col)
+        return None if rgb is None else to_hex(rgb)
 
     def mapped_hex(self, row: str, col: int) -> str:
         """Hex code, brought into gamut by lowering chroma if needed."""
@@ -63,35 +101,36 @@ class Palette:
         """True when the square's color is inside sRGB."""
         return self.rgb(row, col) is not None
 
-    # ------------------------------------------------------------ values in the current model
-    def channel_values(self, row: str, col: int, color_model: str | None = None) -> Triplet:
-        """(hue, a, b) of a square in `color_model` (default: the current model)."""
-        color_model = color_model or self.color_model
+    # ------------------------------------------------------------ channel values in a color model
+    def channel_values(self, row: str, col: int, color_model: str) -> Triplet:
+        """(hue, a, b) of a square in the given color model.
+
+        For HSL and HSV, colors outside sRGB are first brought into gamut by lowering chroma."""
         lightness, chroma, hue = self.oklch(row, col)
         if color_model == 'OKLCH':
             return hue, chroma, lightness * 100
         return COLOR_MODELS[color_model].from_rgb(*self.mapped_rgb(row, col))
 
     def set_channel_values(self, row: str, col: int, values: Triplet) -> None:
-        """Store (hue, a, b), given in the current model, as OKLCH."""
-        old_hue = self.oklch(row, col)[2]
-        if self.color_model == 'OKLCH':
+        """Store (hue, a, b), given in the current color model, as OKLCH."""
+        if self._color_model == 'OKLCH':
             hue, chroma, lightness_percent = values
-            new_oklch = [lightness_percent / 100, chroma, hue % 360]
+            self.set_oklch(row, col, (lightness_percent / 100, chroma, hue))
         else:
-            lightness, chroma, hue = rgb_to_oklch(*COLOR_MODELS[self.color_model].to_rgb(*values))
-            new_oklch = [lightness, chroma, hue if chroma > 1e-4 else old_hue]  # greys have no hue: keep the old one
-        self.oklch_by_square[row, col] = [round(x, 6) for x in new_oklch]
-        self.dirty = True
+            lightness, chroma, hue = rgb_to_oklch(*COLOR_MODELS[self._color_model].to_rgb(*values))
+            if chroma <= 1e-4:
+                hue = self.oklch(row, col)[2]  # greys have no hue: keep the old one
+            self.set_oklch(row, col, (lightness, chroma, hue))
 
     def set_channel(self, squares: list[Square], channel_index: int, value: float) -> int:
-        """Set one channel (0 = hue) of the given squares to `value`. Returns the number of squares
-        that were outside sRGB and were brought into gamut because the model is not OKLCH."""
+        """Set one channel (0 = hue) of the given squares to `value`, in the current color model.
+        Returns the number of squares that were outside sRGB and were brought into gamut because
+        the model is not OKLCH."""
         num_clipped = 0
-        if self.color_model != 'OKLCH':
+        if self._color_model != 'OKLCH':
             num_clipped = sum(not self.in_gamut(row, col) for row, col in squares)
         for row, col in squares:
-            values = list(self.channel_values(row, col))
+            values = list(self.channel_values(row, col, self._color_model))
             values[channel_index] = value
             self.set_channel_values(row, col, tuple(values))
         return num_clipped
@@ -99,15 +138,15 @@ class Palette:
     # ------------------------------------------------------------ gradients
     def gradient(self, drawn_square: Square, edited_squares: list[Square], channel_index: int,
                  num_steps: int = 48) -> Gradient:
-        """Colors along one channel, for drawing a slider background.
+        """Colors along one channel of the current color model, for drawing a slider background.
 
         `drawn_square` is the square whose color is drawn; `edited_squares` are all squares the
-        slider changes. A step is None when setting the channel to that value would put *any* of
-        `edited_squares` outside sRGB.
+        slider changes. A step's hex is None when setting the channel to that value would put
+        `drawn_square` or *any* of `edited_squares` outside sRGB.
         """
-        model = COLOR_MODELS[self.color_model]
+        model = COLOR_MODELS[self._color_model]
         channel = model.channels[channel_index]
-        values_by_square = {square: list(self.channel_values(*square))
+        values_by_square = {square: list(self.channel_values(*square, self._color_model))
                             for square in set(edited_squares) | {drawn_square}}
         steps = []
         for step in range(num_steps):
@@ -121,8 +160,8 @@ class Palette:
                     break
             values = values_by_square[drawn_square][:]
             values[channel_index] = value
-            hex_code = to_hex(model.to_rgb(*values)) if all_in_gamut else None
-            steps.append((step / num_steps, (step + 1) / num_steps, hex_code))
+            rgb = model.to_rgb(*values) if all_in_gamut else None
+            steps.append((step / num_steps, (step + 1) / num_steps, None if rgb is None else to_hex(rgb)))
         return steps
 
     # ------------------------------------------------------------ saving
@@ -132,9 +171,9 @@ class Palette:
             """func(row, col) for every square, as a list per row."""
             return {row: [func(row, col) for col in range(NUM_COLUMNS)] for row in ROW_NAMES}
         return {
-            'color_model': self.color_model,
+            'color_model': self._color_model,
             'oklch_channels': ['lightness (0..1)', 'chroma', 'hue (degrees)'],
-            'oklch': per_row(lambda row, col: self.oklch_by_square[row, col]),
+            'oklch': per_row(lambda row, col: list(self.oklch(row, col))),
             'hex_note': 'sRGB; colors outside sRGB are brought into gamut by reducing chroma',
             'hex': per_row(self.mapped_hex),
             'out_of_gamut': per_row(lambda row, col: not self.in_gamut(row, col)),
@@ -147,8 +186,7 @@ class Palette:
         bad_rows = [row for row in ROW_NAMES if len(oklch_rows.get(row, [])) != NUM_COLUMNS]
         if bad_rows:
             raise ValueError(f'Palette file needs {NUM_COLUMNS} colors for row(s): {", ".join(bad_rows)}')
-        oklch_by_square = {(row, col): list(oklch_rows[row][col])
-                           for row in ROW_NAMES for col in range(NUM_COLUMNS)}
+        oklch_by_square = {(row, col): tuple(oklch_rows[row][col]) for row, col in all_squares()}
         return cls(oklch_by_square, data.get('color_model', 'OKLCH'))
 
     def save(self, path: Path | str) -> None:
@@ -161,7 +199,7 @@ class Palette:
         # Put lists without nested lists/dicts (one color, one row of hex codes) on a single line.
         text = re.sub(r'\[[^\[\]{}]*\]', lambda match: ' '.join(match.group().split()), text)
         Path(path).write_text(text + '\n')
-        self.dirty = False
+        self._dirty = False
 
     @classmethod
     def load(cls, path: Path | str) -> Self:
@@ -169,5 +207,7 @@ class Palette:
         return cls.from_dict(json.loads(Path(path).read_text()))
 
     def replace_with(self, other: 'Palette') -> None:
-        """Take over the colors and model of another palette (used by Load)."""
-        self.oklch_by_square, self.color_model, self.dirty = other.oklch_by_square, other.color_model, False
+        """Take over the colors and color model of another palette (used by Load)."""
+        self._oklch_by_square = dict(other._oklch_by_square)
+        self._color_model = other._color_model
+        self._dirty = False

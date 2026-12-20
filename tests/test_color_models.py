@@ -38,7 +38,6 @@ def test_out_of_gamut_is_none():
 
 def test_to_hex():
     assert to_hex((1, 0.5, 0)) == '#ff8000'
-    assert to_hex(None) is None
 
 
 OUT_OF_GAMUT_OKLCH = [(0.5, 0.37, 150), (0.9, 0.3, 260), (0.2, 0.25, 30), (0.7, 0.2, 100)]
