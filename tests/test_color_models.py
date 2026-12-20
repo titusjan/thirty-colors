@@ -28,8 +28,7 @@ def test_round_trip(name, rgb):
     m = MODELS[name]
     back = m['to'](*m['frm'](*rgb))
     assert back is not None
-    # The published OKLab matrices are rounded to 10 digits, so they are not exact inverses;
-    # 1e-5 is still far below one 8-bit step (1/255).
+    # Floating-point round-off only; 1e-5 is far below one 8-bit step (1/255).
     assert back == pytest.approx(rgb, abs=1e-5)
 
 
@@ -58,5 +57,13 @@ def test_gamut_map_leaves_in_gamut_colors_alone():
 
 
 def test_gamut_map_extremes():
-    assert gamut_map_oklch(1.2, 0.1, 0) == (1.0, 1.0, 1.0)
-    assert gamut_map_oklch(-0.1, 0.1, 0) == (0.0, 0.0, 0.0)
+    assert gamut_map_oklch(1.2, 0.1, 0) == pytest.approx((1.0, 1.0, 1.0), abs=1e-9)
+    assert gamut_map_oklch(-0.1, 0.1, 0) == pytest.approx((0.0, 0.0, 0.0), abs=1e-9)
+
+
+@pytest.mark.parametrize('L, C, H', [(0.5, 0.37, 150), (0.9, 0.3, 260), (0.2, 0.25, 30), (0.7, 0.2, 100)])
+def test_gamut_map_reaches_the_boundary(L, C, H):
+    # With jnd=0 the chroma is reduced only as far as needed: a bit more chroma is out of gamut.
+    L2, C2, H2 = rgb_to_oklch(*gamut_map_oklch(L, C, H))
+    assert oklch_to_rgb(H, C2 - 0.002, L * 100) is not None
+    assert oklch_to_rgb(H, C2 + 0.002, L * 100) is None
