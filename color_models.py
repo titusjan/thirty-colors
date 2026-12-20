@@ -3,9 +3,16 @@
 ColorAide documentation: https://facelessuser.github.io/coloraide/
 
 All sRGB values are floats in 0..1. OKLCH uses L in 0..1, C >= 0 and H in degrees.
-In MODELS, every model has three channels and the first one is always the hue.
+In COLOR_MODELS, every model has three channels and the first one is always the hue.
 """
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import NamedTuple
+
 from coloraide import Color as _BaseColor
+
+type RGB = tuple[float, float, float]
+type Triplet = tuple[float, float, float]
 
 
 class Color(_BaseColor):
@@ -13,13 +20,31 @@ class Color(_BaseColor):
     without changing ColorAide's global Color class."""
 
 
-def rgb_to_oklch(r, g, b):
+class Channel(NamedTuple):
+    """One channel of a color model, with the range and step of its slider."""
+    name: str
+    minimum: float
+    maximum: float
+    step: float
+
+
+@dataclass(frozen=True)
+class ColorModel:
+    """A color model as shown in the UI: three channels (hue first) and conversions to/from sRGB.
+
+    to_rgb returns None when the color is outside the sRGB gamut."""
+    channels: tuple[Channel, Channel, Channel]
+    to_rgb: Callable[[float, float, float], RGB | None]
+    from_rgb: Callable[[float, float, float], Triplet]
+
+
+def rgb_to_oklch(r: float, g: float, b: float) -> Triplet:
     """sRGB to OKLCH (L 0..1, C, H degrees). Greys have no hue; their hue is returned as 0."""
     L, C, H = Color('srgb', [r, g, b]).convert('oklch').coords(nans=False)
     return L, C, H
 
 
-def oklch_to_rgb(h, c, l):
+def oklch_to_rgb(h: float, c: float, l: float) -> RGB | None:
     """OKLCH in channel order (hue, chroma, lightness 0..100) to sRGB, or None if out of gamut.
 
     "In gamut" uses ColorAide's default tolerance of 0.000075 per sRGB channel, which absorbs
@@ -30,47 +55,56 @@ def oklch_to_rgb(h, c, l):
     return tuple(rgb.clip().coords())
 
 
-# Each model: three channels (first one is always the hue = column channel).
-# "to" returns sRGB in 0..1, or None if outside the sRGB gamut; "frm" converts sRGB back.
 # ColorAide uses 0..1 for saturation, lightness and value; the UI uses 0..100.
-def _hsl(h, s, l):
+def hsl_to_rgb(h: float, s: float, l: float) -> RGB:
+    """HSL (hue degrees, saturation and lightness 0..100) to sRGB."""
     return tuple(Color('hsl', [h, s / 100, l / 100]).convert('srgb').clip().coords())
 
 
-def _hsv(h, s, v):
+def hsv_to_rgb(h: float, s: float, v: float) -> RGB:
+    """HSV (hue degrees, saturation and value 0..100) to sRGB."""
     return tuple(Color('hsv', [h, s / 100, v / 100]).convert('srgb').clip().coords())
 
 
-def _from_hsl(r, g, b):
+def rgb_to_hsl(r: float, g: float, b: float) -> Triplet:
+    """sRGB to HSL (hue degrees, saturation and lightness 0..100). Greys get hue 0."""
     h, s, l = Color('srgb', [r, g, b]).convert('hsl').coords(nans=False)
     return h, s * 100, l * 100
 
 
-def _from_hsv(r, g, b):
+def rgb_to_hsv(r: float, g: float, b: float) -> Triplet:
+    """sRGB to HSV (hue degrees, saturation and value 0..100). Greys get hue 0."""
     h, s, v = Color('srgb', [r, g, b]).convert('hsv').coords(nans=False)
     return h, s * 100, v * 100
 
 
-def _from_oklch(r, g, b):
+def rgb_to_oklch_channels(r: float, g: float, b: float) -> Triplet:
+    """sRGB to OKLCH in channel order (hue, chroma, lightness 0..100)."""
     L, C, H = rgb_to_oklch(r, g, b)
     return H, C, L * 100
 
 
-MODELS = {
-    'HSL':   dict(ch=[('Hue', 0, 360, 1), ('Saturation', 0, 100, 1), ('Lightness', 0, 100, 1)],
-                  to=_hsl, frm=_from_hsl),
-    'HSV':   dict(ch=[('Hue', 0, 360, 1), ('Saturation', 0, 100, 1), ('Value', 0, 100, 1)],
-                  to=_hsv, frm=_from_hsv),
-    'OKLCH': dict(ch=[('Hue', 0, 360, 1), ('Chroma', 0, 0.37, 0.005), ('Lightness', 0, 100, 0.5)],
-                  to=oklch_to_rgb, frm=_from_oklch),
+COLOR_MODELS: dict[str, ColorModel] = {
+    'HSL': ColorModel(
+        channels=(Channel('Hue', 0, 360, 1), Channel('Saturation', 0, 100, 1), Channel('Lightness', 0, 100, 1)),
+        to_rgb=hsl_to_rgb, from_rgb=rgb_to_hsl),
+    'HSV': ColorModel(
+        channels=(Channel('Hue', 0, 360, 1), Channel('Saturation', 0, 100, 1), Channel('Value', 0, 100, 1)),
+        to_rgb=hsv_to_rgb, from_rgb=rgb_to_hsv),
+    'OKLCH': ColorModel(
+        channels=(Channel('Hue', 0, 360, 1), Channel('Chroma', 0, 0.37, 0.005), Channel('Lightness', 0, 100, 0.5)),
+        to_rgb=oklch_to_rgb, from_rgb=rgb_to_oklch_channels),
 }
 
 
-def to_hex(rgb):
-    return None if rgb is None else '#%02x%02x%02x' % tuple(round(min(max(x, 0), 1) * 255) for x in rgb)
+def to_hex(rgb: RGB | None) -> str | None:
+    """sRGB (0..1) to a '#rrggbb' string; None stays None."""
+    if rgb is None:
+        return None
+    return '#%02x%02x%02x' % tuple(round(min(max(x, 0), 1) * 255) for x in rgb)
 
 
-def gamut_map_oklch(L, C, H):
+def gamut_map_oklch(L: float, C: float, H: float) -> RGB:
     """Bring an OKLCH color into sRGB by lowering only its chroma (hue and lightness are kept).
     Returns sRGB in 0..1. Colors that are already inside sRGB are returned unchanged.
 

@@ -8,26 +8,29 @@ Run:      uv run thirty-colors.py   (opens http://localhost:8080)
 import math
 import random
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import plotly.graph_objects as go
-from nicegui import ui
+from nicegui import events, ui
 
-from color_models import MODELS
-from palette import NCOL, ROWS, Palette
+from color_models import COLOR_MODELS
+from palette import NUM_COLUMNS, ROW_NAMES, Gradient, Palette, Square
 
-SAVE = Path(__file__).with_name('palette.json')
+SAVE_PATH = Path(__file__).with_name('palette.json')
 PLOT_DELAY = 0.3  # seconds without changes before the plots are redrawn
-HATCH = 'repeating-linear-gradient(45deg,#bbb 0 4px,#eee 4px 8px)'
-GRID = 'grid-template-columns: 5rem repeat(9, minmax(0, 1fr)) 9rem 9rem'
+OUT_OF_GAMUT_PATTERN = 'repeating-linear-gradient(45deg,#bbb 0 4px,#eee 4px 8px)'
+GRID_STYLE = 'grid-template-columns: 5rem repeat(9, minmax(0, 1fr)) 9rem 9rem'
 
 
-def _initial_palette():
-    if SAVE.exists():
+def _initial_palette() -> Palette:
+    """The saved palette if there is a readable one, otherwise placeholder colors."""
+    if SAVE_PATH.exists():
         try:
-            return Palette.load(SAVE)
-        except (ValueError, KeyError) as e:
-            print(f'Could not read {SAVE} ({e}); starting with placeholder colors.')
+            return Palette.load(SAVE_PATH)
+        except (ValueError, KeyError) as error:
+            print(f'Could not read {SAVE_PATH} ({error}); starting with placeholder colors.')
     return Palette()
 
 
@@ -36,23 +39,27 @@ def _initial_palette():
 PALETTE = _initial_palette()
 
 
-def css_gradient(stops):
-    parts = [f'{h or "transparent"} {100 * a:.2f}% {100 * b:.2f}%' for a, b, h in stops]
-    return f'background: linear-gradient(90deg,{",".join(parts)}), {HATCH};'
+def css_gradient(gradient: Gradient) -> str:
+    """CSS background for a slider bar: the gradient's colors over a hatch for out-of-gamut steps."""
+    parts = [f'{hex_code or "transparent"} {100 * start:.2f}% {100 * end:.2f}%'
+             for start, end, hex_code in gradient]
+    return f'background: linear-gradient(90deg,{",".join(parts)}), {OUT_OF_GAMUT_PATTERN};'
 
 
-def number_format(step):
+def number_format(step: float) -> str:
+    """printf-style format for a number box, with more decimals for small steps."""
     return '%.3f' if step < 0.1 else '%.1f'
 
 
-def confirm(question, action_label, on_yes):
+def confirm(question: str, action_label: str, on_yes: Callable[[], None]) -> None:
     """Show a dialog and call on_yes only when the user confirms."""
     with ui.dialog() as dialog, ui.card():
         ui.label(question)
         with ui.row().classes('w-full justify-end'):
             ui.button('Cancel', on_click=dialog.close).props('flat')
 
-            def yes():
+            def yes() -> None:
+                """Close the dialog and do the action."""
                 dialog.close()
                 on_yes()
             ui.button(action_label, on_click=yes)
@@ -60,202 +67,241 @@ def confirm(question, action_label, on_yes):
     dialog.open()
 
 
+@dataclass
+class ChannelControl:
+    """Number box + slider + gradient bar for one channel of one or more squares."""
+    number_input: ui.number
+    gradient_bar: ui.element
+    channel_index: int
+    edited_squares: Callable[[], list[Square]]  # the squares this control changes
+
+
 class Editor:
     """The user interface of one browser tab."""
 
-    def __init__(self, pal: Palette):
-        self.pal = pal
-        self.sel = ('Vivid', 0)
+    def __init__(self, palette: Palette):
+        self.palette = palette
+        self.selected_square: Square = ('Vivid', 0)
         self.busy = False  # suppresses change events while controls are being filled in
-        self.plots_dirty, self.plots_t = True, 0.0
+        self.plots_need_redraw = True
+        self.last_change_time = 0.0
         self.build = ui.refreshable(self._build)
         self.build()
         ui.timer(0.1, self._plot_timer)
 
     # ------------------------------------------------------------ controls
-    def channel_control(self, label, i, squares_fn, width='w-full'):
-        """Number box + slider + gamut-aware gradient bar. squares_fn() gives the squares it edits."""
-        _, lo, hi, step = MODELS[self.pal.model]['ch'][i]
+    def channel_control(self, label: str, channel_index: int, edited_squares: Callable[[], list[Square]],
+                        width: str = 'w-full') -> ChannelControl:
+        """Create a number box + slider + gamut-aware gradient bar that edits edited_squares()."""
+        channel = COLOR_MODELS[self.palette.color_model].channels[channel_index]
         with ui.column().classes(f'gap-0 min-w-0 {width}'):
-            num = ui.number(label, min=lo, max=hi, step=step, format=number_format(step)) \
+            number_input = ui.number(label, min=channel.minimum, max=channel.maximum, step=channel.step,
+                                     format=number_format(channel.step)).props('dense').classes('w-full')
+            gradient_bar = ui.element('div').classes('w-full h-3 rounded')
+            slider = ui.slider(min=channel.minimum, max=channel.maximum, step=channel.step) \
                 .props('dense').classes('w-full')
-            bar = ui.element('div').classes('w-full h-3 rounded')
-            sld = ui.slider(min=lo, max=hi, step=step).props('dense').classes('w-full')
-        sld.bind_value(num)
+        slider.bind_value(number_input)
 
-        def changed(e):
-            if e.value is None or self.busy:
+        def changed(event: events.ValueChangeEventArguments) -> None:
+            """Apply a new value from the number box or slider to the edited squares."""
+            if event.value is None or self.busy:
                 return
-            clipped = self.pal.set_channel(squares_fn(), i, e.value)
-            if clipped:
-                ui.notify(f'{clipped} square(s) were outside sRGB; editing in {self.pal.model} '
+            num_clipped = self.palette.set_channel(edited_squares(), channel_index, event.value)
+            if num_clipped:
+                ui.notify(f'{num_clipped} square(s) were outside sRGB; editing in {self.palette.color_model} '
                           'brought them into gamut (chroma reduced).', type='warning')
             self.refresh()
-        num.on_value_change(changed)
-        return dict(num=num, bar=bar, i=i, squares=squares_fn)
+        number_input.on_value_change(changed)
+        return ChannelControl(number_input, gradient_bar, channel_index, edited_squares)
 
-    def fill(self, ctl, base):
-        ctl['num'].set_value(round(self.pal.values(*base)[ctl['i']], 3))
-        ctl['bar'].style(replace=css_gradient(self.pal.gradient(base, ctl['squares'](), ctl['i'])))
+    def fill_control(self, control: ChannelControl, drawn_square: Square) -> None:
+        """Show drawn_square's value in the control and redraw its gradient bar."""
+        value = self.palette.channel_values(*drawn_square)[control.channel_index]
+        control.number_input.set_value(round(value, 3))
+        gradient = self.palette.gradient(drawn_square, control.edited_squares(), control.channel_index)
+        control.gradient_bar.style(replace=css_gradient(gradient))
 
     # ------------------------------------------------------------ layout
-    def _build(self):
-        pal = self.pal
-        ch = MODELS[pal.model]['ch']
+    def _build(self) -> None:
+        """Create all UI elements; called again (via self.build.refresh) when the model changes."""
+        palette = self.palette
+        channels = COLOR_MODELS[palette.color_model].channels
         with ui.row().classes('items-center gap-4'):
-            ui.select(list(MODELS), value=pal.model, label='Color model',
-                      on_change=self.change_model).classes('w-40')
+            ui.select(list(COLOR_MODELS), value=palette.color_model, label='Color model',
+                      on_change=self.change_color_model).classes('w-40')
             ui.button('Save', on_click=self.ask_save)
             ui.button('Load', on_click=self.ask_load).props('outline')
-            self.unsaved = ui.label('● Unsaved changes').classes('text-sm text-orange-600')
+            self.unsaved_label = ui.label('● Unsaved changes').classes('text-sm text-orange-600')
             ui.label('Hatched = outside sRGB').classes('text-sm text-gray-500')
-        self.sq, self.hue, self.row = {}, [], {}
-        with ui.element('div').classes('grid gap-2 items-end w-full').style(GRID):
+        self.square_elements: dict[Square, ui.element] = {}
+        self.hue_controls: list[ChannelControl] = []
+        self.row_controls: dict[str, list[ChannelControl]] = {}
+        with ui.element('div').classes('grid gap-2 items-end w-full').style(GRID_STYLE):
             ui.label('')
-            for c in range(NCOL):
-                self.hue.append(self.channel_control(f'Hue {c + 1}', 0, lambda c=c: pal.squares(col=c)))
+            for col in range(NUM_COLUMNS):
+                self.hue_controls.append(
+                    self.channel_control(f'Hue {col + 1}', 0, lambda col=col: palette.squares(col=col)))
             ui.label('')
             ui.label('')
-            for r in ROWS:
-                ui.label(r).classes('font-bold self-center')
-                for c in range(NCOL):
-                    sq = ui.element('div').classes('w-full h-16 rounded cursor-pointer')
-                    sq.on('click', lambda r=r, c=c: self.select(r, c))
-                    self.sq[r, c] = sq
-                self.row[r] = [self.channel_control(ch[i][0], i, lambda r=r: pal.squares(row=r)) for i in (1, 2)]
+            for row in ROW_NAMES:
+                ui.label(row).classes('font-bold self-center')
+                for col in range(NUM_COLUMNS):
+                    square_element = ui.element('div').classes('w-full h-16 rounded cursor-pointer')
+                    square_element.on('click', lambda row=row, col=col: self.select(row, col))
+                    self.square_elements[row, col] = square_element
+                self.row_controls[row] = [
+                    self.channel_control(channels[index].name, index, lambda row=row: palette.squares(row=row))
+                    for index in (1, 2)]
         with ui.card().classes('w-full'):
-            self.title = ui.label().classes('font-bold')
+            self.panel_title = ui.label().classes('font-bold')
             with ui.row().classes('items-start gap-6'):
                 self.swatch = ui.element('div').classes('w-24 h-24 rounded')
-                self.info = ui.markdown()
+                self.info_markdown = ui.markdown()
                 with ui.column():
                     ui.label('Edit this square only').classes('text-sm text-gray-500')
                     with ui.row():
-                        self.single = [self.channel_control(ch[i][0], i, lambda: [self.sel], width='w-40')
-                                       for i in range(3)]
-        self.plots = {}
+                        self.square_controls = [
+                            self.channel_control(channels[index].name, index, lambda: [self.selected_square],
+                                                 width='w-40')
+                            for index in range(3)]
+        self.plots: dict[tuple[str, str], ui.plotly] = {}
         with ui.grid(columns=2).classes('w-full'):
             for mode in ('dark', 'light'):
                 for kind in ('line', 'scatter'):
                     self.plots[mode, kind] = ui.plotly(go.Figure()).classes('w-full h-80')
         self.refresh()
-        self.plots_t = 0.0  # draw the plots right away
+        self.last_change_time = 0.0  # draw the plots right away
 
     # ------------------------------------------------------------ refresh
-    def refresh(self):
-        pal, (sr, sc) = self.pal, self.sel
+    def refresh(self) -> None:
+        """Update squares, controls and info panel to the palette; schedule a plot redraw."""
+        palette = self.palette
+        selected_row, selected_col = self.selected_square
         self.busy = True
-        for (r, c), el in self.sq.items():
-            hx = pal.hex(r, c)
-            ring = 'outline: 3px solid #2563eb;' if (r, c) == self.sel else ''
-            el.style(replace=f'background:{hx or HATCH};{ring}')
-            el.props(f'title="{hx or "outside sRGB"}"')
-        for c, ctl in enumerate(self.hue):
-            self.fill(ctl, (sr, c))
-        for r in ROWS:
-            for ctl in self.row[r]:
-                self.fill(ctl, (r, sc))
-        for ctl in self.single:
-            self.fill(ctl, self.sel)
+        for (row, col), square_element in self.square_elements.items():
+            hex_code = palette.hex(row, col)
+            outline = 'outline: 3px solid #2563eb;' if (row, col) == self.selected_square else ''
+            square_element.style(replace=f'background:{hex_code or OUT_OF_GAMUT_PATTERN};{outline}')
+            square_element.props(f'title="{hex_code or "outside sRGB"}"')
+        for col, control in enumerate(self.hue_controls):
+            self.fill_control(control, (selected_row, col))
+        for row in ROW_NAMES:
+            for control in self.row_controls[row]:
+                self.fill_control(control, (row, selected_col))
+        for control in self.square_controls:
+            self.fill_control(control, self.selected_square)
         self.update_panel()
-        self.unsaved.set_visibility(pal.dirty)
+        self.unsaved_label.set_visibility(palette.dirty)
         self.busy = False
-        self.plots_dirty, self.plots_t = True, time.monotonic()
+        self.plots_need_redraw, self.last_change_time = True, time.monotonic()
 
-    def update_panel(self):
-        pal, (r, c) = self.pal, self.sel
-        hx, mapped = pal.hex(r, c), pal.mapped_hex(r, c)
-        self.title.set_text(f'Selected: {r}, column {c + 1}')
-        self.swatch.style(replace=f'background:{hx or HATCH}')
-        L, C, H = pal.oklch(r, c)
-        rgb = pal.mapped_rgb(r, c)
-        lines = [f'**Hex** `{hx}`' if hx else
-                 f'**Outside the sRGB gamut**, shown in plots as `{mapped}` (chroma reduced)',
-                 f'**OKLCH (stored)** L {L * 100:.1f}, C {C:.3f}, H {H:.1f}',
+    def update_panel(self) -> None:
+        """Fill the info panel of the selected square."""
+        palette = self.palette
+        row, col = self.selected_square
+        hex_code, mapped_hex_code = palette.hex(row, col), palette.mapped_hex(row, col)
+        self.panel_title.set_text(f'Selected: {row}, column {col + 1}')
+        self.swatch.style(replace=f'background:{hex_code or OUT_OF_GAMUT_PATTERN}')
+        lightness, chroma, hue = palette.oklch(row, col)
+        rgb = palette.mapped_rgb(row, col)
+        lines = [f'**Hex** `{hex_code}`' if hex_code else
+                 f'**Outside the sRGB gamut**, shown in plots as `{mapped_hex_code}` (chroma reduced)',
+                 f'**OKLCH (stored)** L {lightness * 100:.1f}, C {chroma:.3f}, H {hue:.1f}',
                  f'**RGB** {", ".join(str(round(x * 255)) for x in rgb)}']
-        for name in ('HSL', 'HSV'):
-            vals = pal.values(r, c, model=name)
-            lines.append(f'**{name}** ' + ', '.join(
-                f'{ch[0][0]} {x:.1f}' for ch, x in zip(MODELS[name]['ch'], vals)))
-        self.info.set_content('  \n'.join(lines))
+        for model_name in ('HSL', 'HSV'):
+            values = palette.channel_values(row, col, color_model=model_name)
+            lines.append(f'**{model_name}** ' + ', '.join(
+                f'{channel.name[0]} {value:.1f}'
+                for channel, value in zip(COLOR_MODELS[model_name].channels, values)))
+        self.info_markdown.set_content('  \n'.join(lines))
 
-    def _plot_timer(self):
+    def _plot_timer(self) -> None:
         """Redraw the plots only when the values have not changed for PLOT_DELAY seconds."""
-        if self.plots_dirty and time.monotonic() - self.plots_t >= PLOT_DELAY:
-            self.plots_dirty = False
+        if self.plots_need_redraw and time.monotonic() - self.last_change_time >= PLOT_DELAY:
+            self.plots_need_redraw = False
             self.update_plots()
 
-    def update_plots(self):
+    def update_plots(self) -> None:
         """Line and scatter examples. Traces are shuffled (fixed seed) and overlap, so every color
         ends up next to many others, not only its neighbors in the palette."""
-        xs = [i / 10 for i in range(101)]
-        for mode, rows, bg, fg in (('dark', ['Pastel', 'Vivid'], '#000000', '#ffffff'),
-                                   ('light', ['Earth', 'Vivid'], '#ffffff', '#000000')):
-            rnd = random.Random(1)  # same seed every redraw, so the plots don't jump around
-            cols = [(f'{r} {c + 1}', self.pal.mapped_hex(r, c)) for r in rows for c in range(NCOL)]
-            rnd.shuffle(cols)
-            layout = dict(paper_bgcolor=bg, plot_bgcolor=bg, font=dict(color=fg), showlegend=False,
-                          margin=dict(l=40, r=10, t=30, b=30),
+        x_values = [index / 10 for index in range(101)]
+        for mode, rows, background, foreground in (('dark', ['Pastel', 'Vivid'], '#000000', '#ffffff'),
+                                                   ('light', ['Earth', 'Vivid'], '#ffffff', '#000000')):
+            rng = random.Random(1)  # same seed every redraw, so the plots don't jump around
+            traces = [(f'{row} {col + 1}', self.palette.mapped_hex(row, col))
+                      for row in rows for col in range(NUM_COLUMNS)]
+            rng.shuffle(traces)
+            layout = dict(paper_bgcolor=background, plot_bgcolor=background, font=dict(color=foreground),
+                          showlegend=False, margin=dict(l=40, r=10, t=30, b=30),
                           xaxis=dict(gridcolor='#808080', zeroline=False),
                           yaxis=dict(gridcolor='#808080', zeroline=False))
             lines = []
-            for n, h in cols:
+            for name, hex_code in traces:
                 # sum of two sines with random frequency and phase: smooth, crossing curves
-                f1, f2 = rnd.uniform(0.3, 0.8), rnd.uniform(0.9, 1.6)
-                p1, p2, amp = rnd.uniform(0, 6.3), rnd.uniform(0, 6.3), rnd.uniform(0.5, 1.0)
-                ys = [amp * math.sin(f1 * x + p1) + 0.4 * math.sin(f2 * x + p2) for x in xs]
-                lines.append(go.Scatter(x=xs, y=ys, mode='lines', name=n, line=dict(color=h, width=2)))
+                frequency1, frequency2 = rng.uniform(0.3, 0.8), rng.uniform(0.9, 1.6)
+                phase1, phase2, amplitude = rng.uniform(0, 6.3), rng.uniform(0, 6.3), rng.uniform(0.5, 1.0)
+                y_values = [amplitude * math.sin(frequency1 * x + phase1) + 0.4 * math.sin(frequency2 * x + phase2)
+                            for x in x_values]
+                lines.append(go.Scatter(x=x_values, y=y_values, mode='lines', name=name,
+                                        line=dict(color=hex_code, width=2)))
             points = []
-            for n, h in cols:
-                cx, cy = rnd.uniform(0, 3), rnd.uniform(0, 3)  # centers close together: clusters overlap
-                points.append(go.Scatter(x=[rnd.gauss(cx, 0.4) for _ in range(25)],
-                                         y=[rnd.gauss(cy, 0.4) for _ in range(25)],
-                                         mode='markers', name=n, marker=dict(color=h, size=8)))
+            for name, hex_code in traces:
+                center_x, center_y = rng.uniform(0, 3), rng.uniform(0, 3)  # centers close together: clusters overlap
+                points.append(go.Scatter(x=[rng.gauss(center_x, 0.4) for _ in range(25)],
+                                         y=[rng.gauss(center_y, 0.4) for _ in range(25)],
+                                         mode='markers', name=name, marker=dict(color=hex_code, size=8)))
             title = f'{mode.capitalize()} mode: {" + ".join(rows)}'
             self.plots[mode, 'line'].update_figure(go.Figure(lines, layout=dict(layout, title=title)))
             self.plots[mode, 'scatter'].update_figure(
                 go.Figure(points, layout=dict(layout, title=f'{mode.capitalize()} mode: scatter')))
 
     # ------------------------------------------------------------ actions
-    def select(self, r, c):
-        self.sel = (r, c)
+    def select(self, row: str, col: int) -> None:
+        """Make (row, col) the selected square."""
+        self.selected_square = (row, col)
         self.refresh()
 
-    def change_model(self, e):
-        self.pal.model = e.value  # colors are stored in OKLCH, so nothing is converted
+    def change_color_model(self, event: events.ValueChangeEventArguments) -> None:
+        """Switch the color model used for editing and rebuild the UI."""
+        self.palette.color_model = event.value  # colors are stored in OKLCH, so nothing is converted
         self.build.refresh()
 
-    def ask_save(self):
-        q = f'Save the palette to {SAVE.name}?'
-        if SAVE.exists():
-            q += ' This overwrites the saved palette.'
-        confirm(q, 'Save', self.save)
+    def ask_save(self) -> None:
+        """Ask for confirmation, then save the palette."""
+        question = f'Save the palette to {SAVE_PATH.name}?'
+        if SAVE_PATH.exists():
+            question += ' This overwrites the saved palette.'
+        confirm(question, 'Save', self.save)
 
-    def save(self):
-        self.pal.save(SAVE)
+    def save(self) -> None:
+        """Save the palette to SAVE_PATH."""
+        self.palette.save(SAVE_PATH)
         self.refresh()
-        ui.notify(f'Saved to {SAVE}')
+        ui.notify(f'Saved to {SAVE_PATH}')
 
-    def ask_load(self):
-        if not SAVE.exists():
-            ui.notify(f'No saved palette yet ({SAVE.name} does not exist)')
+    def ask_load(self) -> None:
+        """Ask for confirmation, then load the saved palette."""
+        if not SAVE_PATH.exists():
+            ui.notify(f'No saved palette yet ({SAVE_PATH.name} does not exist)')
             return
-        q = f'Load the palette from {SAVE.name}?'
-        if self.pal.dirty:
-            q += ' Your unsaved changes will be lost.'
-        confirm(q, 'Load', self.load)
+        question = f'Load the palette from {SAVE_PATH.name}?'
+        if self.palette.dirty:
+            question += ' Your unsaved changes will be lost.'
+        confirm(question, 'Load', self.load)
 
-    def load(self):
+    def load(self) -> None:
+        """Replace the palette with the one in SAVE_PATH."""
         try:
-            self.pal.replace_with(Palette.load(SAVE))
-        except (ValueError, KeyError) as e:
-            ui.notify(f'Could not load {SAVE.name}: {e}', type='negative')
+            self.palette.replace_with(Palette.load(SAVE_PATH))
+        except (ValueError, KeyError) as error:
+            ui.notify(f'Could not load {SAVE_PATH.name}: {error}', type='negative')
             return
         self.build.refresh()
         ui.notify('Loaded')
 
 
-def main():
+def main() -> None:
+    """Build the page for one browser tab."""
     ui.page_title('Palette editor')
     Editor(PALETTE)
 
