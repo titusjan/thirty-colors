@@ -104,7 +104,9 @@ def test_gradient_hatches_where_any_square_leaves_gamut(palette):
     # chroma steps that fit all nine hues are a subset of those that fit the selected square
     assert all(own_hex is not None for (_, _, shared_hex), (_, _, own_hex) in zip(shared, own)
                if shared_hex is not None)
-    assert sum(hex_code is None for *_, hex_code in shared) >= sum(hex_code is None for *_, hex_code in own)
+    num_hatched_shared = sum(hex_code is None for *_, hex_code in shared)
+    num_hatched_own = sum(hex_code is None for *_, hex_code in own)
+    assert num_hatched_shared >= num_hatched_own
     assert shared[0][2] is not None  # zero chroma is always in gamut
 
 

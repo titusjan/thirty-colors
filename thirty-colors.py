@@ -16,7 +16,8 @@ import plotly.graph_objects as go
 from nicegui import events, ui
 
 from color_models import COLOR_MODELS
-from palette import NUM_COLUMNS, ROW_NAMES, Gradient, Palette, Square, squares_in_column, squares_in_row
+from palette import (NUM_COLUMNS, ROW_NAMES, Gradient, Palette, Square, squares_in_column,
+                     squares_in_row)
 
 SAVE_PATH = Path(__file__).with_name('palette.json')
 PLOT_DELAY = 0.3  # seconds without changes before the plots are redrawn
@@ -40,7 +41,7 @@ shared_palette = _initial_palette()
 
 
 def css_gradient(gradient: Gradient) -> str:
-    """CSS background for a slider bar: the gradient's colors over a hatch for out-of-gamut steps."""
+    """CSS background for a slider bar: the gradient's colors over a hatch where out of gamut."""
     parts = [f'{hex_code or "transparent"} {100 * start:.2f}% {100 * end:.2f}%'
              for start, end, hex_code in gradient]
     return f'background: linear-gradient(90deg,{",".join(parts)}), {OUT_OF_GAMUT_PATTERN};'
@@ -90,13 +91,15 @@ class Editor:
         ui.timer(0.1, self._plot_timer)
 
     # ------------------------------------------------------------ controls
-    def _channel_control(self, label: str, channel_index: int, edited_squares: Callable[[], list[Square]],
+    def _channel_control(self, label: str, channel_index: int,
+                         edited_squares: Callable[[], list[Square]],
                         width: str = 'w-full') -> ChannelControl:
         """Create a number box + slider + gamut-aware gradient bar that edits edited_squares()."""
         channel = COLOR_MODELS[self._palette.color_model].channels[channel_index]
         with ui.column().classes(f'gap-0 min-w-0 {width}'):
-            number_input = ui.number(label, min=channel.minimum, max=channel.maximum, step=channel.step,
-                                     format=number_format(channel.step)).props('dense').classes('w-full')
+            number_input = ui.number(label, min=channel.minimum, max=channel.maximum,
+                                     step=channel.step, format=number_format(channel.step)) \
+                .props('dense').classes('w-full')
             gradient_bar = ui.element('div').classes('w-full h-3 rounded')
             slider = ui.slider(min=channel.minimum, max=channel.maximum, step=channel.step) \
                 .props('dense').classes('w-full')
@@ -108,7 +111,8 @@ class Editor:
                 return
             num_clipped = self._palette.set_channel(edited_squares(), channel_index, event.value)
             if num_clipped:
-                ui.notify(f'{num_clipped} square(s) were outside sRGB; editing in {self._palette.color_model} '
+                ui.notify(f'{num_clipped} square(s) were outside sRGB; editing in '
+                          f'{self._palette.color_model} '
                           'brought them into gamut (chroma reduced).', type='warning')
             self._refresh()
         number_input.on_value_change(changed)
@@ -116,9 +120,10 @@ class Editor:
 
     def _fill_control(self, control: ChannelControl, drawn_square: Square) -> None:
         """Show drawn_square's value in the control and redraw its gradient bar."""
-        value = self._palette.channel_values(*drawn_square, self._palette.color_model)[control.channel_index]
+        palette = self._palette
+        value = palette.channel_values(*drawn_square, palette.color_model)[control.channel_index]
         control.number_input.set_value(round(value, 3))
-        gradient = self._palette.gradient(drawn_square, control.edited_squares(), control.channel_index)
+        gradient = palette.gradient(drawn_square, control.edited_squares(), control.channel_index)
         control.gradient_bar.style(replace=css_gradient(gradient))
 
     # ------------------------------------------------------------ layout
@@ -140,7 +145,8 @@ class Editor:
             ui.label('')
             for col in range(NUM_COLUMNS):
                 self._hue_controls.append(
-                    self._channel_control(f'Hue {col + 1}', 0, lambda col=col: squares_in_column(col)))
+                    self._channel_control(f'Hue {col + 1}', 0,
+                                          lambda col=col: squares_in_column(col)))
             ui.label('')
             ui.label('')
             for row in ROW_NAMES:
@@ -150,7 +156,8 @@ class Editor:
                     square_element.on('click', lambda row=row, col=col: self._select(row, col))
                     self._square_elements[row, col] = square_element
                 self._row_controls[row] = [
-                    self._channel_control(channels[index].name, index, lambda row=row: squares_in_row(row))
+                    self._channel_control(channels[index].name, index,
+                                          lambda row=row: squares_in_row(row))
                     for index in (1, 2)]
         with ui.card().classes('w-full'):
             self._panel_title = ui.label().classes('font-bold')
@@ -161,8 +168,8 @@ class Editor:
                     ui.label('Edit this square only').classes('text-sm text-gray-500')
                     with ui.row():
                         self._square_controls = [
-                            self._channel_control(channels[index].name, index, lambda: [self._selected_square],
-                                                 width='w-40')
+                            self._channel_control(channels[index].name, index,
+                                                  lambda: [self._selected_square], width='w-40')
                             for index in range(3)]
         self._plots: dict[tuple[str, str], ui.plotly] = {}
         with ui.grid(columns=2).classes('w-full'):
@@ -205,7 +212,8 @@ class Editor:
         lightness, chroma, hue = palette.oklch(row, col)
         rgb = palette.mapped_rgb(row, col)
         lines = [f'**Hex** `{hex_code}`' if hex_code else
-                 f'**Outside the sRGB gamut**, shown in plots as `{mapped_hex_code}` (chroma reduced)',
+                 f'**Outside the sRGB gamut**, shown in plots as `{mapped_hex_code}` '
+                 '(chroma reduced)',
                  f'**OKLCH (stored)** L {lightness * 100:.1f}, C {chroma:.3f}, H {hue:.1f}',
                  f'**RGB** {", ".join(str(round(x * 255)) for x in rgb)}']
         for model_name in ('HSL', 'HSV'):
@@ -225,33 +233,39 @@ class Editor:
         """Line and scatter examples. Traces are shuffled (fixed seed) and overlap, so every color
         ends up next to many others, not only its neighbors in the palette."""
         x_values = [index / 10 for index in range(101)]
-        for mode, rows, background, foreground in (('dark', ['Pastel', 'Vivid'], '#000000', '#ffffff'),
-                                                   ('light', ['Earth', 'Vivid'], '#ffffff', '#000000')):
+        plot_modes = (('dark', ['Pastel', 'Vivid'], '#000000', '#ffffff'),
+                      ('light', ['Earth', 'Vivid'], '#ffffff', '#000000'))
+        for mode, rows, background, foreground in plot_modes:
             rng = random.Random(1)  # same seed every redraw, so the plots don't jump around
             traces = [(f'{row} {col + 1}', self._palette.mapped_hex(row, col))
                       for row in rows for col in range(NUM_COLUMNS)]
             rng.shuffle(traces)
-            layout = dict(paper_bgcolor=background, plot_bgcolor=background, font=dict(color=foreground),
-                          showlegend=False, margin=dict(l=40, r=10, t=30, b=30),
+            layout = dict(paper_bgcolor=background, plot_bgcolor=background,
+                          font=dict(color=foreground), showlegend=False,
+                          margin=dict(l=40, r=10, t=30, b=30),
                           xaxis=dict(gridcolor='#808080', zeroline=False),
                           yaxis=dict(gridcolor='#808080', zeroline=False))
             lines = []
             for name, hex_code in traces:
                 # sum of two sines with random frequency and phase: smooth, crossing curves
                 frequency1, frequency2 = rng.uniform(0.3, 0.8), rng.uniform(0.9, 1.6)
-                phase1, phase2, amplitude = rng.uniform(0, 6.3), rng.uniform(0, 6.3), rng.uniform(0.5, 1.0)
-                y_values = [amplitude * math.sin(frequency1 * x + phase1) + 0.4 * math.sin(frequency2 * x + phase2)
-                            for x in x_values]
+                phase1, phase2 = rng.uniform(0, 6.3), rng.uniform(0, 6.3)
+                amplitude = rng.uniform(0.5, 1.0)
+                y_values = [amplitude * math.sin(frequency1 * x + phase1)
+                            + 0.4 * math.sin(frequency2 * x + phase2) for x in x_values]
                 lines.append(go.Scatter(x=x_values, y=y_values, mode='lines', name=name,
                                         line=dict(color=hex_code, width=2)))
             points = []
             for name, hex_code in traces:
-                center_x, center_y = rng.uniform(0, 3), rng.uniform(0, 3)  # centers close together: clusters overlap
+                # centers close together, so the clusters overlap
+                center_x, center_y = rng.uniform(0, 3), rng.uniform(0, 3)
                 points.append(go.Scatter(x=[rng.gauss(center_x, 0.4) for _ in range(25)],
                                          y=[rng.gauss(center_y, 0.4) for _ in range(25)],
-                                         mode='markers', name=name, marker=dict(color=hex_code, size=8)))
+                                         mode='markers', name=name,
+                                         marker=dict(color=hex_code, size=8)))
             title = f'{mode.capitalize()} mode: {" + ".join(rows)}'
-            self._plots[mode, 'line'].update_figure(go.Figure(lines, layout=dict(layout, title=title)))
+            self._plots[mode, 'line'].update_figure(
+                go.Figure(lines, layout=dict(layout, title=title)))
             self._plots[mode, 'scatter'].update_figure(
                 go.Figure(points, layout=dict(layout, title=f'{mode.capitalize()} mode: scatter')))
 

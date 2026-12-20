@@ -39,7 +39,9 @@ class ColorModel:
 
 
 def rgb_to_oklch(r: float, g: float, b: float) -> Triplet:
-    """sRGB to OKLCH (lightness 0..1, chroma, hue degrees). Greys have no hue; their hue is returned as 0."""
+    """sRGB to OKLCH (lightness 0..1, chroma, hue degrees).
+
+    Greys have no hue; their hue is returned as 0."""
     lightness, chroma, hue = Color('srgb', [r, g, b]).convert('oklch').coords(nans=False)
     return lightness, chroma, hue
 
@@ -58,12 +60,14 @@ def oklch_to_rgb(hue: float, chroma: float, lightness_percent: float) -> RGB | N
 # ColorAide uses 0..1 for saturation, lightness and value; the UI uses 0..100.
 def hsl_to_rgb(hue: float, saturation: float, lightness: float) -> RGB:
     """HSL (hue degrees, saturation and lightness 0..100) to sRGB."""
-    return tuple(Color('hsl', [hue, saturation / 100, lightness / 100]).convert('srgb').clip().coords())
+    hsl = Color('hsl', [hue, saturation / 100, lightness / 100])
+    return tuple(hsl.convert('srgb').clip().coords())
 
 
 def hsv_to_rgb(hue: float, saturation: float, value: float) -> RGB:
     """HSV (hue degrees, saturation and value 0..100) to sRGB."""
-    return tuple(Color('hsv', [hue, saturation / 100, value / 100]).convert('srgb').clip().coords())
+    hsv = Color('hsv', [hue, saturation / 100, value / 100])
+    return tuple(hsv.convert('srgb').clip().coords())
 
 
 def rgb_to_hsl(r: float, g: float, b: float) -> Triplet:
@@ -86,13 +90,19 @@ def rgb_to_oklch_channels(r: float, g: float, b: float) -> Triplet:
 
 COLOR_MODELS: dict[str, ColorModel] = {
     'HSL': ColorModel(
-        channels=(Channel('Hue', 0, 360, 1), Channel('Saturation', 0, 100, 1), Channel('Lightness', 0, 100, 1)),
+        channels=(Channel('Hue', 0, 360, 1),
+                  Channel('Saturation', 0, 100, 1),
+                  Channel('Lightness', 0, 100, 1)),
         to_rgb=hsl_to_rgb, from_rgb=rgb_to_hsl),
     'HSV': ColorModel(
-        channels=(Channel('Hue', 0, 360, 1), Channel('Saturation', 0, 100, 1), Channel('Value', 0, 100, 1)),
+        channels=(Channel('Hue', 0, 360, 1),
+                  Channel('Saturation', 0, 100, 1),
+                  Channel('Value', 0, 100, 1)),
         to_rgb=hsv_to_rgb, from_rgb=rgb_to_hsv),
     'OKLCH': ColorModel(
-        channels=(Channel('Hue', 0, 360, 1), Channel('Chroma', 0, 0.37, 0.005), Channel('Lightness', 0, 100, 0.5)),
+        channels=(Channel('Hue', 0, 360, 1),
+                  Channel('Chroma', 0, 0.37, 0.005),
+                  Channel('Lightness', 0, 100, 0.5)),
         to_rgb=oklch_to_rgb, from_rgb=rgb_to_oklch_channels),
 }
 

@@ -9,13 +9,15 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Self
 
-from color_models import COLOR_MODELS, RGB, Triplet, gamut_map_oklch, oklch_to_rgb, rgb_to_oklch, to_hex
+from color_models import (COLOR_MODELS, RGB, Triplet, gamut_map_oklch, oklch_to_rgb, rgb_to_oklch,
+                          to_hex)
 
 ROW_NAMES = ('Pastel', 'Vivid', 'Earth')
 NUM_COLUMNS = 9
 
 type Square = tuple[str, int]  # (row name, column index 0..NUM_COLUMNS-1)
-type Gradient = list[tuple[float, float, str | None]]  # (start 0..1, end 0..1, hex or None if out of gamut)
+# Slider background: (start 0..1, end 0..1, hex code or None when out of gamut) per step
+type Gradient = list[tuple[float, float, str | None]]
 
 
 def all_squares() -> list[Square]:
@@ -37,7 +39,8 @@ class Palette:
     """The colors of all squares (stored as OKLCH) plus the color model used to edit them."""
 
     def __init__(self, oklch_by_square: dict[Square, Triplet], color_model: str = 'OKLCH'):
-        missing = [f'{row} {col + 1}' for row, col in all_squares() if (row, col) not in oklch_by_square]
+        missing = [f'{row} {col + 1}' for row, col in all_squares()
+                   if (row, col) not in oklch_by_square]
         if missing:
             raise ValueError(f'No color for square(s): {", ".join(missing)}')
         self._oklch_by_square = {square: tuple(oklch_by_square[square]) for square in all_squares()}
@@ -47,7 +50,7 @@ class Palette:
 
     @classmethod
     def with_placeholder_colors(cls) -> Self:
-        """A palette with neutral placeholders only (evenly spaced hues, one lightness and chroma)."""
+        """A palette with neutral placeholders (evenly spaced hues, one lightness and chroma)."""
         return cls({(row, col): (0.6, 0.1, col * 360 / NUM_COLUMNS) for row, col in all_squares()})
 
     # ------------------------------------------------------------ properties
@@ -76,7 +79,8 @@ class Palette:
     def set_oklch(self, row: str, col: int, oklch: Triplet) -> None:
         """Store a new OKLCH color (lightness 0..1, chroma, hue degrees) for a square."""
         lightness, chroma, hue = oklch
-        self._oklch_by_square[row, col] = (round(lightness, 6), round(chroma, 6), round(hue % 360, 6))
+        self._oklch_by_square[row, col] = (round(lightness, 6), round(chroma, 6),
+                                           round(hue % 360, 6))
         self._dirty = True
 
     def rgb(self, row: str, col: int) -> RGB | None:
@@ -161,7 +165,8 @@ class Palette:
             values = values_by_square[drawn_square][:]
             values[channel_index] = value
             rgb = model.to_rgb(*values) if all_in_gamut else None
-            steps.append((step / num_steps, (step + 1) / num_steps, None if rgb is None else to_hex(rgb)))
+            hex_code = None if rgb is None else to_hex(rgb)
+            steps.append((step / num_steps, (step + 1) / num_steps, hex_code))
         return steps
 
     # ------------------------------------------------------------ saving
@@ -181,11 +186,14 @@ class Palette:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Self:
-        """Create a palette from a dict made by to_dict(). Only 'oklch' and 'color_model' are read."""
+        """Create a palette from a dict made by to_dict().
+
+        Only 'oklch' and 'color_model' are read."""
         oklch_rows = data['oklch']
         bad_rows = [row for row in ROW_NAMES if len(oklch_rows.get(row, [])) != NUM_COLUMNS]
         if bad_rows:
-            raise ValueError(f'Palette file needs {NUM_COLUMNS} colors for row(s): {", ".join(bad_rows)}')
+            raise ValueError(f'Palette file needs {NUM_COLUMNS} colors for row(s): '
+                             f'{", ".join(bad_rows)}')
         oklch_by_square = {(row, col): tuple(oklch_rows[row][col]) for row, col in all_squares()}
         return cls(oklch_by_square, data.get('color_model', 'OKLCH'))
 
