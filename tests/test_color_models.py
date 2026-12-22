@@ -33,7 +33,7 @@ def test_round_trip(model_name, rgb):
 
 
 def test_out_of_gamut_is_none():
-    assert oklch_to_rgb(150, 0.37, 50) is None
+    assert oklch_to_rgb(0.5, 0.37, 150) is None
 
 
 def test_to_hex():
@@ -67,5 +67,52 @@ def test_gamut_map_extremes():
 def test_gamut_map_reaches_the_boundary(lightness, chroma, hue):
     # With jnd=0 the chroma is reduced only as far as needed: a bit more chroma is out of gamut.
     mapped_chroma = rgb_to_oklch(*gamut_map_oklch(lightness, chroma, hue))[1]
-    assert oklch_to_rgb(hue, mapped_chroma - 0.002, lightness * 100) is not None
-    assert oklch_to_rgb(hue, mapped_chroma + 0.002, lightness * 100) is None
+    assert oklch_to_rgb(lightness, mapped_chroma - 0.002, hue) is not None
+    assert oklch_to_rgb(lightness, mapped_chroma + 0.002, hue) is None
+
+
+def test_dropdown_order():
+    assert list(COLOR_MODELS) == ['OKLCH', 'Okhsl', 'Okhsv', 'OkHWB', 'Munsell', 'HSL', 'HSV',
+                                  'HWB', 'RGB']
+    assert [name for name, model in COLOR_MODELS.items() if model.panel_column == 0] == \
+        ['OKLCH', 'Okhsl', 'Okhsv', 'OkHWB', 'Munsell']
+    assert [name for name, model in COLOR_MODELS.items() if not model.has_hue] == ['RGB']
+
+
+@pytest.mark.parametrize('rgb', SAMPLES)
+def test_okhwb_is_hwb_on_okhsv(rgb):
+    hue, saturation, value = COLOR_MODELS['Okhsv'].from_rgb(*rgb)
+    okhwb = COLOR_MODELS['OkHWB'].from_rgb(*rgb)
+    assert okhwb == pytest.approx((hue, (100 - saturation) * value / 100, 100 - value), abs=1e-6)
+
+
+def test_hwb_matches_hsv():
+    hue, saturation, value = COLOR_MODELS['HSV'].from_rgb(0.8, 0.3, 0.2)
+    hwb = COLOR_MODELS['HWB'].from_rgb(0.8, 0.3, 0.2)
+    assert hwb == pytest.approx((hue, (100 - saturation) * value / 100, 100 - value), abs=1e-6)
+
+
+def test_panel_text():
+    assert COLOR_MODELS['RGB'].format_values((255, 128, 0)) == 'R 255, G 128, B 0'
+    assert COLOR_MODELS['HWB'].format_values((10, -0.00001, 20)) == 'H 10.0, W 0.0, B 20.0'
+    assert COLOR_MODELS['OKLCH'].format_values((153.8, 0.37, 75.7)) == 'L 75.7, C 0.370, H 153.8'
+    munsell = COLOR_MODELS['Munsell']
+    # 5R is 18 degrees in ColorAide's Munsell hue angle
+    assert munsell.format_values((18, 14, 4)) == '5R 4/14'
+    assert munsell.format_values((18 + 3.6 * 0.123, 14.06, 4.004)) == '5.1R 4/14.1'
+
+
+def test_munsell_color_outside_srgb():
+    munsell = COLOR_MODELS['Munsell']
+    assert munsell.to_rgb(18, 34, 5) is None
+    lightness, chroma, _ = munsell.to_oklch(18, 34, 5)
+    assert 0 < lightness < 1 and chroma > 0.3
+
+
+@pytest.mark.parametrize('rgb', SAMPLES)
+def test_okhwb_inverse_matches_ottosson(rgb):
+    # Ottosson: s = 1 - w / (1 - b), v = 1 - b (for w + b < 1)
+    hue, whiteness, blackness = COLOR_MODELS['OkHWB'].from_rgb(*rgb)
+    _, saturation, value = COLOR_MODELS['Okhsv'].from_rgb(*rgb)
+    assert value == pytest.approx(100 - blackness, abs=1e-6)
+    assert saturation == pytest.approx(100 * (1 - whiteness / (100 - blackness)), abs=1e-6)

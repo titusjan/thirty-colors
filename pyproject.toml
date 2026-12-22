@@ -1,7 +1,7 @@
 [project]
 name = "palette-editor"
 version = "0.1.0"
-description = "Editor for a 27-color plot palette (Pastel, Vivid, Earth)"
+description = "Editor for a 30-color plot palette."
 requires-python = ">=3.13"
 dependencies = [
     "coloraide>=8.17.3",

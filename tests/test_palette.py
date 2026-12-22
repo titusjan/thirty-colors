@@ -61,11 +61,14 @@ def test_writing_back_shown_values_keeps_color(palette, color_model):
 def test_row_edit_changes_only_that_row(palette, color_model):
     palette.color_model = color_model
     before = all_oklch(palette)
-    palette.set_channel(squares_in_row('Earth'), 2, 40)
+    channel = COLOR_MODELS[color_model].channels[2]
+    # 30% of the range: low enough that whiteness + blackness stays below 100 in HWB/OkHWB
+    value = channel.minimum + 0.3 * (channel.maximum - channel.minimum)
+    palette.set_channel(squares_in_row('Earth'), 2, value)
     changed = {square for square in all_squares() if palette.oklch(*square) != before[square]}
     assert changed == set(squares_in_row('Earth'))
-    assert all(palette.channel_values('Earth', col, color_model)[2] == pytest.approx(40, abs=0.05)
-               for col in range(NUM_COLUMNS))
+    assert all(palette.channel_values('Earth', col, color_model)[2]
+               == pytest.approx(value, abs=0.05) for col in range(NUM_COLUMNS))
     assert palette.dirty
 
 

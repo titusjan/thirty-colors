@@ -1,41 +1,158 @@
-"""Color conversions between sRGB, OKLCH, HSL and HSV, done with ColorAide.
+"""Color conversions between sRGB and the color models of the editor, done with ColorAide.
 
 ColorAide documentation: https://facelessuser.github.io/coloraide/
 
 All sRGB values are floats in 0..1. OKLCH uses lightness in 0..1, chroma >= 0 and hue in degrees.
-In COLOR_MODELS, every model has three channels and the first one is always the hue.
+In COLOR_MODELS, every model has three channels; the first one is the hue, except for RGB.
 """
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import NamedTuple
 
 from coloraide import Color as _BaseColor
+from coloraide.spaces.hwb import HWB
+from coloraide.spaces.munsell import Munsell
+from coloraide.spaces.okhsl import Okhsl
+from coloraide.spaces.okhsv import Okhsv
 
 type RGB = tuple[float, float, float]
 type Triplet = tuple[float, float, float]
 
 
+class OkHWB(HWB):
+    """OkHWB: HWB built on Okhsv instead of HSV, as defined by Björn Ottosson in
+    https://bottosson.github.io/posts/colorpicker/ (section "Okhwb"):
+    whiteness = (1 - s) * v, blackness = 1 - v, and the inverse s = 1 - w / (1 - b), v = 1 - b.
+
+    These are the formulas of ColorAide's HWB, so we only swap its base space from HSV to Okhsv.
+    For whiteness + blackness >= 1, which the inverse above does not cover, ColorAide returns
+    the grey with v = w / (w + b)."""
+    BASE = 'okhsv'
+    NAME = 'okhwb'
+    SERIALIZE = ('--okhwb',)
+    GAMUT_CHECK = None  # like Okhsv: no gamut of its own; we check sRGB after converting
+
+
 class Color(_BaseColor):
-    """Our own subclass, so that color spaces can be registered on it later (e.g. Okhsl/Okhsv)
-    without changing ColorAide's global Color class."""
+    """Our own subclass, so the extra color spaces are registered without changing ColorAide's
+    global Color class."""
+
+
+Color.register([Okhsl(), Okhsv(), OkHWB(), Munsell()])
 
 
 class Channel(NamedTuple):
-    """One channel of a color model, with the range and step of its slider."""
+    """One channel of a color model, with the range, step and shown decimals of its slider."""
     name: str
     minimum: float
     maximum: float
     step: float
+    decimals: int
 
 
 @dataclass(frozen=True)
 class ColorModel:
-    """A color model as shown in the UI: three channels (hue first) and conversions to/from sRGB.
+    """A color model as shown in the UI: three channels and conversions to/from sRGB.
 
-    to_rgb returns None when the color is outside the sRGB gamut."""
+    UI channel i is ColorAide coordinate `coordinate_indices[i]` of `space`, multiplied by
+    `scales[i]` (e.g. 0..1 in ColorAide is shown as 0..100). `display_order` gives the order of
+    the channels in the info panel, which follows the model's name (e.g. L, C, H for OKLCH)."""
+    space: str
     channels: tuple[Channel, Channel, Channel]
-    to_rgb: Callable[[float, float, float], RGB | None]
-    from_rgb: Callable[[float, float, float], Triplet]
+    coordinate_indices: tuple[int, int, int]
+    scales: tuple[float, float, float]
+    display_order: tuple[int, int, int]
+    panel_column: int  # column of the info panel: 0 (OkLab-based models and Munsell) or 1
+    has_hue: bool  # False for RGB: then the column (hue) and row sliders are not used
+
+    def _coordinates(self, values: Triplet) -> list[float]:
+        """Channel values (in UI order and units) to ColorAide coordinates of `space`."""
+        coordinates = [0.0, 0.0, 0.0]
+        for value, index, scale in zip(values, self.coordinate_indices, self.scales):
+            coordinates[index] = value / scale
+        return coordinates
+
+    def to_rgb(self, *values: float) -> RGB | None:
+        """Channel values (in UI order and units) to sRGB, or None if outside the sRGB gamut.
+
+        "In gamut" uses ColorAide's default tolerance of 0.000075 per sRGB channel, which absorbs
+        floating-point round-off (ColorAide docs, "Gamut Mapping" page, section "Tolerance")."""
+        rgb = Color(self.space, self._coordinates(values)).convert('srgb')
+        if not rgb.in_gamut():
+            return None
+        return tuple(rgb.clip().coords())
+
+    def to_oklch(self, *values: float) -> Triplet:
+        """Channel values (in UI order and units) to OKLCH (lightness 0..1, chroma, hue degrees).
+
+        Works for colors outside sRGB too. Greys get hue 0."""
+        lightness, chroma, hue = Color(self.space, self._coordinates(values)) \
+            .convert('oklch').coords(nans=False)
+        return lightness, chroma, hue
+
+    def from_rgb(self, r: float, g: float, b: float) -> Triplet:
+        """sRGB to channel values (in UI order and units). Greys get hue 0."""
+        coordinates = Color('srgb', [r, g, b]).convert(self.space).coords(nans=False)
+        first, second, third = (coordinates[index] * scale
+                                for index, scale in zip(self.coordinate_indices, self.scales))
+        return first, second, third
+
+    def format_values(self, values: Triplet) -> str:
+        """Channel values as text for the info panel, e.g. 'H 40.0, S 80.0, L 50.0'.
+
+        Munsell colors are shown in Munsell notation, e.g. '2.8Y 6.95/2.3'."""
+        if self.space == 'munsell':
+            # precision per part of the notation: hue within its family, value, chroma
+            return Color('munsell', self._coordinates(values)).to_string(
+                notation=True, precision=[1, 2, 1], rounding='decimal')
+        parts = []
+        for index in self.display_order:
+            channel = self.channels[index]
+            value = round(values[index], channel.decimals) + 0.0  # + 0.0 turns -0.0 into 0.0
+            parts.append(f'{channel.name[0]} {value:.{channel.decimals}f}')
+        return ', '.join(parts)
+
+
+def _hue() -> Channel:
+    """The hue channel, in degrees."""
+    return Channel('Hue', 0, 360, 1, 1)
+
+
+def _percent(name: str) -> Channel:
+    """A channel shown as 0..100 (0..1 in ColorAide)."""
+    return Channel(name, 0, 100, 1, 1)
+
+
+HUE_FIRST = (0, 1, 2)
+PERCENT = (1, 100, 100)
+
+# The order of this dict is the order of the dropdown and of the info panel.
+COLOR_MODELS: dict[str, ColorModel] = {
+    'OKLCH': ColorModel('oklch', (_hue(), Channel('Chroma', 0, 0.37, 0.005, 3),
+                                  Channel('Lightness', 0, 100, 0.5, 1)),
+                        coordinate_indices=(2, 1, 0), scales=(1, 1, 100),
+                        display_order=(2, 1, 0), panel_column=0, has_hue=True),
+    'Okhsl': ColorModel('okhsl', (_hue(), _percent('Saturation'), _percent('Lightness')),
+                        HUE_FIRST, PERCENT, HUE_FIRST, panel_column=0, has_hue=True),
+    'Okhsv': ColorModel('okhsv', (_hue(), _percent('Saturation'), _percent('Value')),
+                        HUE_FIRST, PERCENT, HUE_FIRST, panel_column=0, has_hue=True),
+    'OkHWB': ColorModel('okhwb', (_hue(), _percent('Whiteness'), _percent('Blackness')),
+                        HUE_FIRST, PERCENT, HUE_FIRST, panel_column=0, has_hue=True),
+    # Munsell hue is an angle in ColorAide: 3.6 degrees per Munsell hue step. Chroma comes before
+    # value, so that the row sliders match OKLCH (chroma, then lightness).
+    'Munsell': ColorModel('munsell', (_hue(), Channel('Chroma', 0, 35, 0.1, 1),
+                                      Channel('Value', 0, 10, 0.05, 2)),
+                          coordinate_indices=(0, 2, 1), scales=(1, 1, 1),
+                          display_order=HUE_FIRST, panel_column=0, has_hue=True),
+    'HSL': ColorModel('hsl', (_hue(), _percent('Saturation'), _percent('Lightness')),
+                      HUE_FIRST, PERCENT, HUE_FIRST, panel_column=1, has_hue=True),
+    'HSV': ColorModel('hsv', (_hue(), _percent('Saturation'), _percent('Value')),
+                      HUE_FIRST, PERCENT, HUE_FIRST, panel_column=1, has_hue=True),
+    'HWB': ColorModel('hwb', (_hue(), _percent('Whiteness'), _percent('Blackness')),
+                      HUE_FIRST, PERCENT, HUE_FIRST, panel_column=1, has_hue=True),
+    'RGB': ColorModel('srgb', (Channel('Red', 0, 255, 1, 0), Channel('Green', 0, 255, 1, 0),
+                               Channel('Blue', 0, 255, 1, 0)),
+                      HUE_FIRST, (255, 255, 255), HUE_FIRST, panel_column=1, has_hue=False),
+}
 
 
 def rgb_to_oklch(r: float, g: float, b: float) -> Triplet:
@@ -46,65 +163,9 @@ def rgb_to_oklch(r: float, g: float, b: float) -> Triplet:
     return lightness, chroma, hue
 
 
-def oklch_to_rgb(hue: float, chroma: float, lightness_percent: float) -> RGB | None:
-    """OKLCH in channel order (hue, chroma, lightness 0..100) to sRGB, or None if out of gamut.
-
-    "In gamut" uses ColorAide's default tolerance of 0.000075 per sRGB channel, which absorbs
-    floating-point round-off (ColorAide docs, "Gamut Mapping" page, section "Tolerance")."""
-    rgb = Color('oklch', [lightness_percent / 100, chroma, hue]).convert('srgb')
-    if not rgb.in_gamut():
-        return None
-    return tuple(rgb.clip().coords())
-
-
-# ColorAide uses 0..1 for saturation, lightness and value; the UI uses 0..100.
-def hsl_to_rgb(hue: float, saturation: float, lightness: float) -> RGB:
-    """HSL (hue degrees, saturation and lightness 0..100) to sRGB."""
-    hsl = Color('hsl', [hue, saturation / 100, lightness / 100])
-    return tuple(hsl.convert('srgb').clip().coords())
-
-
-def hsv_to_rgb(hue: float, saturation: float, value: float) -> RGB:
-    """HSV (hue degrees, saturation and value 0..100) to sRGB."""
-    hsv = Color('hsv', [hue, saturation / 100, value / 100])
-    return tuple(hsv.convert('srgb').clip().coords())
-
-
-def rgb_to_hsl(r: float, g: float, b: float) -> Triplet:
-    """sRGB to HSL (hue degrees, saturation and lightness 0..100). Greys get hue 0."""
-    hue, saturation, lightness = Color('srgb', [r, g, b]).convert('hsl').coords(nans=False)
-    return hue, saturation * 100, lightness * 100
-
-
-def rgb_to_hsv(r: float, g: float, b: float) -> Triplet:
-    """sRGB to HSV (hue degrees, saturation and value 0..100). Greys get hue 0."""
-    hue, saturation, value = Color('srgb', [r, g, b]).convert('hsv').coords(nans=False)
-    return hue, saturation * 100, value * 100
-
-
-def rgb_to_oklch_channels(r: float, g: float, b: float) -> Triplet:
-    """sRGB to OKLCH in channel order (hue, chroma, lightness 0..100)."""
-    lightness, chroma, hue = rgb_to_oklch(r, g, b)
-    return hue, chroma, lightness * 100
-
-
-COLOR_MODELS: dict[str, ColorModel] = {
-    'HSL': ColorModel(
-        channels=(Channel('Hue', 0, 360, 1),
-                  Channel('Saturation', 0, 100, 1),
-                  Channel('Lightness', 0, 100, 1)),
-        to_rgb=hsl_to_rgb, from_rgb=rgb_to_hsl),
-    'HSV': ColorModel(
-        channels=(Channel('Hue', 0, 360, 1),
-                  Channel('Saturation', 0, 100, 1),
-                  Channel('Value', 0, 100, 1)),
-        to_rgb=hsv_to_rgb, from_rgb=rgb_to_hsv),
-    'OKLCH': ColorModel(
-        channels=(Channel('Hue', 0, 360, 1),
-                  Channel('Chroma', 0, 0.37, 0.005),
-                  Channel('Lightness', 0, 100, 0.5)),
-        to_rgb=oklch_to_rgb, from_rgb=rgb_to_oklch_channels),
-}
+def oklch_to_rgb(lightness: float, chroma: float, hue: float) -> RGB | None:
+    """OKLCH (lightness 0..1, chroma, hue degrees) to sRGB, or None if out of gamut."""
+    return COLOR_MODELS['OKLCH'].to_rgb(hue, chroma, lightness * 100)
 
 
 def to_hex(rgb: RGB) -> str:

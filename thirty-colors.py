@@ -22,7 +22,7 @@ from palette import (NUM_COLUMNS, ROW_NAMES, Gradient, Palette, Square, squares_
 SAVE_PATH = Path(__file__).with_name('state.toml')
 PLOT_DELAY = 0.3  # seconds without changes before the plots are redrawn
 OUT_OF_GAMUT_PATTERN = 'repeating-linear-gradient(45deg,#bbb 0 4px,#eee 4px 8px)'
-INFO_WIDTH = '20rem'  # width of the text in the info panel
+INFO_COLUMN_WIDTH = '16rem'  # width of each of the two text columns in the info panel
 GRID_STYLE = 'grid-template-columns: 5rem repeat(9, minmax(0, 1fr)) 9rem 9rem'
 
 
@@ -48,11 +48,6 @@ def css_gradient(gradient: Gradient) -> str:
     return f'background: linear-gradient(90deg,{",".join(parts)}), {OUT_OF_GAMUT_PATTERN};'
 
 
-def number_format(step: float) -> str:
-    """printf-style format for a number box, with more decimals for small steps."""
-    return '%.3f' if step < 0.1 else '%.1f'
-
-
 def confirm(question: str, action_label: str, on_yes: Callable[[], None]) -> None:
     """Show a dialog and call on_yes only when the user confirms."""
     with ui.dialog() as dialog, ui.card():
@@ -72,6 +67,7 @@ def confirm(question: str, action_label: str, on_yes: Callable[[], None]) -> Non
 @dataclass
 class ChannelControl:
     """Number box + slider + gradient bar for one channel of one or more squares."""
+    container: ui.column
     number_input: ui.number
     gradient_bar: ui.element
     channel_index: int
@@ -97,9 +93,9 @@ class Editor:
                         width: str = 'w-full') -> ChannelControl:
         """Create a number box + slider + gamut-aware gradient bar that edits edited_squares()."""
         channel = COLOR_MODELS[self._palette.color_model].channels[channel_index]
-        with ui.column().classes(f'gap-0 min-w-0 {width}'):
+        with ui.column().classes(f'gap-0 min-w-0 {width}') as container:
             number_input = ui.number(label, min=channel.minimum, max=channel.maximum,
-                                     step=channel.step, format=number_format(channel.step)) \
+                                     step=channel.step, format=f'%.{channel.decimals}f') \
                 .props('dense').classes('w-full')
             gradient_bar = ui.element('div').classes('w-full h-3 rounded')
             slider = ui.slider(min=channel.minimum, max=channel.maximum, step=channel.step) \
@@ -117,7 +113,7 @@ class Editor:
                           'brought them into gamut (chroma reduced).', type='warning')
             self._refresh()
         number_input.on_value_change(changed)
-        return ChannelControl(number_input, gradient_bar, channel_index, edited_squares)
+        return ChannelControl(container, number_input, gradient_bar, channel_index, edited_squares)
 
     def _fill_control(self, control: ChannelControl, drawn_square: Square) -> None:
         """Show drawn_square's value in the control and redraw its gradient bar."""
@@ -131,7 +127,8 @@ class Editor:
     def _create_ui(self) -> None:
         """Create all UI elements; called again (via self._build.refresh) when the model changes."""
         palette = self._palette
-        channels = COLOR_MODELS[palette.color_model].channels
+        model = COLOR_MODELS[palette.color_model]
+        channels = model.channels
         with ui.row().classes('items-center gap-4'):
             ui.select(list(COLOR_MODELS), value=palette.color_model, label='Color model',
                       on_change=self._change_color_model).classes('w-40')
@@ -160,16 +157,24 @@ class Editor:
                     self._channel_control(channels[index].name, index,
                                           lambda row=row: squares_in_row(row))
                     for index in (1, 2)]
+        if not model.has_hue:
+            # RGB: no hue, so the column and row sliders have no meaning. They are hidden but
+            # keep their space, so the squares don't move.
+            for control in self._hue_controls + sum(self._row_controls.values(), []):
+                control.container.style('visibility: hidden')
         with ui.card().classes('w-full'):
             self._panel_title = ui.label().classes('font-bold')
             with ui.row().classes('items-start gap-6'):
                 self._swatch = ui.element('div').classes('w-24 h-24 rounded')
-                # Fixed width, and room for a two-line warning, so the sliders next to it
+                # Fixed widths, and room for a two-line warning, so the sliders next to it
                 # never move.
-                with ui.column().classes('gap-1').style(f'width: {INFO_WIDTH}'):
-                    self._info_markdown = ui.markdown()
+                with ui.column().classes('gap-1'):
+                    with ui.row().classes('gap-4 no-wrap'):
+                        # first column: models derived from OkLab and Munsell, second: the others
+                        self._info_columns = [ui.markdown().style(f'width: {INFO_COLUMN_WIDTH}')
+                                              for _ in range(2)]
                     self._gamut_warning = ui.label().classes('text-sm text-orange-600') \
-                        .style('min-height: 2.5rem')
+                        .style(f'min-height: 2.5rem; width: calc(2 * {INFO_COLUMN_WIDTH})')
                 with ui.column():
                     ui.label('Edit this square only').classes('text-sm text-gray-500')
                     with ui.row():
@@ -196,11 +201,12 @@ class Editor:
             outline = 'outline: 3px solid #2563eb;' if (row, col) == self._selected_square else ''
             square_element.style(replace=f'background:{hex_code or OUT_OF_GAMUT_PATTERN};{outline}')
             square_element.props(f'title="{hex_code or "outside sRGB"}"')
-        for col, control in enumerate(self._hue_controls):
-            self._fill_control(control, (selected_row, col))
-        for row in ROW_NAMES:
-            for control in self._row_controls[row]:
-                self._fill_control(control, (row, selected_col))
+        if COLOR_MODELS[palette.color_model].has_hue:
+            for col, control in enumerate(self._hue_controls):
+                self._fill_control(control, (selected_row, col))
+            for row in ROW_NAMES:
+                for control in self._row_controls[row]:
+                    self._fill_control(control, (row, selected_col))
         for control in self._square_controls:
             self._fill_control(control, self._selected_square)
         self._update_panel()
@@ -215,20 +221,18 @@ class Editor:
         hex_code, mapped_hex_code = palette.hex(row, col), palette.mapped_hex(row, col)
         self._panel_title.set_text(f'Selected: {row}, column {col + 1}')
         self._swatch.style(replace=f'background:{hex_code or OUT_OF_GAMUT_PATTERN}')
-        lightness, chroma, hue = palette.oklch(row, col)
-        rgb = palette.mapped_rgb(row, col)
-        lines = [f'**OKLCH (stored)** L {lightness * 100:.1f}, C {chroma:.3f}, H {hue:.1f}']
-        for model_name in ('HSL', 'HSV'):
+        lines_per_column: tuple[list[str], list[str]] = ([], [])
+        for model_name, model in COLOR_MODELS.items():
             values = palette.channel_values(row, col, model_name)
-            lines.append(f'**{model_name}** ' + ', '.join(
-                f'{channel.name[0]} {value:.1f}'
-                for channel, value in zip(COLOR_MODELS[model_name].channels, values)))
-        lines.append(f'**RGB** {", ".join(str(round(x * 255)) for x in rgb)}')
-        lines.append(f'**Hex** `{mapped_hex_code}`')
-        self._info_markdown.set_content('  \n'.join(lines))
+            lines_per_column[model.panel_column].append(
+                f'**{model_name}** {model.format_values(values)}')
+        lines_per_column[1].append(f'**Hex** `{mapped_hex_code}`')
+        for info_column, lines in zip(self._info_columns, lines_per_column):
+            info_column.set_content('  \n'.join(lines))
         self._gamut_warning.set_text(
             '' if hex_code else
-            'Outside sRGB: HSL, HSV, RGB and Hex show it with reduced chroma, as in the plots.')
+            'Outside sRGB: all models except OKLCH, and Hex, show it with reduced chroma, '
+            'as in the plots.')
 
     def _plot_timer(self) -> None:
         """Redraw the plots only when the values have not changed for PLOT_DELAY seconds."""

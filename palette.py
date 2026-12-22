@@ -11,8 +11,7 @@ from typing import Any, Self
 import tomlkit
 import tomlkit.items
 
-from color_models import (COLOR_MODELS, RGB, Triplet, gamut_map_oklch, oklch_to_rgb, rgb_to_oklch,
-                          to_hex)
+from color_models import COLOR_MODELS, RGB, Triplet, gamut_map_oklch, oklch_to_rgb, to_hex
 
 ROW_NAMES = ('Pastel', 'Vivid', 'Earth')
 NUM_COLUMNS = 9
@@ -88,7 +87,7 @@ class Palette:
     def rgb(self, row: str, col: int) -> RGB | None:
         """sRGB 0..1, or None when outside the sRGB gamut."""
         lightness, chroma, hue = self.oklch(row, col)
-        return oklch_to_rgb(hue, chroma, lightness * 100)
+        return oklch_to_rgb(lightness, chroma, hue)
 
     def mapped_rgb(self, row: str, col: int) -> RGB:
         """sRGB 0..1, brought into gamut by lowering chroma if needed."""
@@ -109,29 +108,30 @@ class Palette:
 
     # ------------------------------------------------------------ channel values in a color model
     def channel_values(self, row: str, col: int, color_model: str) -> Triplet:
-        """(hue, a, b) of a square in the given color model.
+        """The channel values of a square in the given color model, in the order of its channels.
 
-        For HSL and HSV, colors outside sRGB are first brought into gamut by lowering chroma."""
+        For all models except OKLCH, colors outside sRGB are first brought into gamut by lowering
+        chroma."""
         lightness, chroma, hue = self.oklch(row, col)
         if color_model == 'OKLCH':
             return hue, chroma, lightness * 100
         return COLOR_MODELS[color_model].from_rgb(*self.mapped_rgb(row, col))
 
     def set_channel_values(self, row: str, col: int, values: Triplet) -> None:
-        """Store (hue, a, b), given in the current color model, as OKLCH."""
+        """Store channel values, given in the current color model, as OKLCH."""
         if self._color_model == 'OKLCH':
             hue, chroma, lightness_percent = values
             self.set_oklch(row, col, (lightness_percent / 100, chroma, hue))
         else:
-            lightness, chroma, hue = rgb_to_oklch(*COLOR_MODELS[self._color_model].to_rgb(*values))
+            lightness, chroma, hue = COLOR_MODELS[self._color_model].to_oklch(*values)
             if chroma <= 1e-4:
                 hue = self.oklch(row, col)[2]  # greys have no hue: keep the old one
             self.set_oklch(row, col, (lightness, chroma, hue))
 
     def set_channel(self, squares: list[Square], channel_index: int, value: float) -> int:
-        """Set one channel (0 = hue) of the given squares to `value`, in the current color model.
-        Returns the number of squares that were outside sRGB and were brought into gamut because
-        the model is not OKLCH."""
+        """Set one channel (0 = hue, except in RGB) of the given squares to `value`, in the current
+        color model. Returns the number of squares that were outside sRGB and were brought into
+        gamut because the model is not OKLCH."""
         num_clipped = 0
         if self._color_model != 'OKLCH':
             num_clipped = sum(not self.in_gamut(row, col) for row, col in squares)
