@@ -22,6 +22,7 @@ from palette import (NUM_COLUMNS, ROW_NAMES, Gradient, Palette, Square, squares_
 SAVE_PATH = Path(__file__).with_name('palette.json')
 PLOT_DELAY = 0.3  # seconds without changes before the plots are redrawn
 OUT_OF_GAMUT_PATTERN = 'repeating-linear-gradient(45deg,#bbb 0 4px,#eee 4px 8px)'
+INFO_WIDTH = '20rem'  # width of the text in the info panel
 GRID_STYLE = 'grid-template-columns: 5rem repeat(9, minmax(0, 1fr)) 9rem 9rem'
 
 
@@ -163,7 +164,12 @@ class Editor:
             self._panel_title = ui.label().classes('font-bold')
             with ui.row().classes('items-start gap-6'):
                 self._swatch = ui.element('div').classes('w-24 h-24 rounded')
-                self._info_markdown = ui.markdown()
+                # Fixed width, and room for a two-line warning, so the sliders next to it
+                # never move.
+                with ui.column().classes('gap-1').style(f'width: {INFO_WIDTH}'):
+                    self._info_markdown = ui.markdown()
+                    self._gamut_warning = ui.label().classes('text-sm text-orange-600') \
+                        .style('min-height: 2.5rem')
                 with ui.column():
                     ui.label('Edit this square only').classes('text-sm text-gray-500')
                     with ui.row():
@@ -211,17 +217,18 @@ class Editor:
         self._swatch.style(replace=f'background:{hex_code or OUT_OF_GAMUT_PATTERN}')
         lightness, chroma, hue = palette.oklch(row, col)
         rgb = palette.mapped_rgb(row, col)
-        lines = [f'**Hex** `{hex_code}`' if hex_code else
-                 f'**Outside the sRGB gamut**, shown in plots as `{mapped_hex_code}` '
-                 '(chroma reduced)',
-                 f'**OKLCH (stored)** L {lightness * 100:.1f}, C {chroma:.3f}, H {hue:.1f}',
-                 f'**RGB** {", ".join(str(round(x * 255)) for x in rgb)}']
+        lines = [f'**OKLCH (stored)** L {lightness * 100:.1f}, C {chroma:.3f}, H {hue:.1f}']
         for model_name in ('HSL', 'HSV'):
             values = palette.channel_values(row, col, model_name)
             lines.append(f'**{model_name}** ' + ', '.join(
                 f'{channel.name[0]} {value:.1f}'
                 for channel, value in zip(COLOR_MODELS[model_name].channels, values)))
+        lines.append(f'**RGB** {", ".join(str(round(x * 255)) for x in rgb)}')
+        lines.append(f'**Hex** `{mapped_hex_code}`')
         self._info_markdown.set_content('  \n'.join(lines))
+        self._gamut_warning.set_text(
+            '' if hex_code else
+            'Outside sRGB: HSL, HSV, RGB and Hex show it with reduced chroma, as in the plots.')
 
     def _plot_timer(self) -> None:
         """Redraw the plots only when the values have not changed for PLOT_DELAY seconds."""
