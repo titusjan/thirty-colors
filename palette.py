@@ -3,11 +3,13 @@
 Every square is stored as OKLCH [lightness (0..1), chroma, hue (degrees)]. The color model (HSL,
 HSV, OKLCH) only changes how values are shown and edited, so switching models never changes a color.
 """
-import json
-import re
+import tomllib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Self
+
+import tomlkit
+import tomlkit.items
 
 from color_models import (COLOR_MODELS, RGB, Triplet, gamut_map_oklch, oklch_to_rgb, rgb_to_oklch,
                           to_hex)
@@ -170,49 +172,65 @@ class Palette:
         return steps
 
     # ------------------------------------------------------------ saving
-    def to_dict(self) -> dict[str, Any]:
-        """The palette as a JSON-serializable dict; see save()."""
-        def per_row(func: Callable[[str, int], Any]) -> dict[str, list[Any]]:
-            """func(row, col) for every square, as a list per row."""
-            return {row: [func(row, col) for col in range(NUM_COLUMNS)] for row in ROW_NAMES}
-        return {
-            'color_model': self._color_model,
-            'oklch_channels': ['lightness (0..1)', 'chroma', 'hue (degrees)'],
-            'oklch': per_row(lambda row, col: list(self.oklch(row, col))),
-            'hex_note': 'sRGB; colors outside sRGB are brought into gamut by reducing chroma',
-            'hex': per_row(self.mapped_hex),
-            'out_of_gamut': per_row(lambda row, col: not self.in_gamut(row, col)),
-        }
+    def to_toml(self) -> str:
+        """The palette as TOML text, with comments; see save()."""
+        document = tomlkit.document()
+        document.add(tomlkit.comment('State of the palette editor (thirty-colors.py).'))
+        document.add(tomlkit.comment('Only selected_color_model and [oklch] are read back; '
+                                     '[hex] and [out_of_gamut]'))
+        document.add(tomlkit.comment('are written for convenience.'))
+        document.add(tomlkit.nl())
+        document.add('selected_color_model', self._color_model)
+        document['selected_color_model'].comment(', '.join(COLOR_MODELS))
+
+        def per_row_table(comment: str, func: Callable[[str, int], Any],
+                          multiline: bool) -> tomlkit.items.Table:
+            """A table with, per row, an array of func(row, col) for all columns."""
+            table = tomlkit.table()
+            table.add(tomlkit.comment(comment))
+            for row in ROW_NAMES:
+                array = tomlkit.array()
+                array.extend(func(row, col) for col in range(NUM_COLUMNS))
+                table.add(row, array.multiline(multiline))
+            return table
+
+        document.add('oklch', per_row_table(
+            'Per row, the color of each column: [lightness (0..1), chroma, hue (degrees)]',
+            lambda row, col: list(self.oklch(row, col)), multiline=True))
+        document.add('hex', per_row_table(
+            'sRGB; colors outside sRGB are brought into gamut by reducing chroma',
+            self.mapped_hex, multiline=False))
+        document.add('out_of_gamut', per_row_table(
+            'True where the OKLCH color is outside sRGB',
+            lambda row, col: not self.in_gamut(row, col), multiline=False))
+        return tomlkit.dumps(document)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Self:
-        """Create a palette from a dict made by to_dict().
+        """Create a palette from the parsed contents of a state file written by save().
 
-        Only 'oklch' and 'color_model' are read."""
+        Only 'oklch' and 'selected_color_model' are read."""
         oklch_rows = data['oklch']
         bad_rows = [row for row in ROW_NAMES if len(oklch_rows.get(row, [])) != NUM_COLUMNS]
         if bad_rows:
-            raise ValueError(f'Palette file needs {NUM_COLUMNS} colors for row(s): '
+            raise ValueError(f'State file needs {NUM_COLUMNS} colors for row(s): '
                              f'{", ".join(bad_rows)}')
         oklch_by_square = {(row, col): tuple(oklch_rows[row][col]) for row, col in all_squares()}
-        return cls(oklch_by_square, data.get('color_model', 'OKLCH'))
+        return cls(oklch_by_square, data.get('selected_color_model', 'OKLCH'))
 
     def save(self, path: Path | str) -> None:
-        """Write the palette to a JSON file and mark it as saved.
+        """Write the palette to a TOML file and mark it as saved.
 
-        The OKLCH colors (per row) and the color model are the reference values; the hex codes
-        and out-of-gamut flags are only written for convenience and are not read back.
+        The OKLCH colors (per row) and the selected color model are the reference values; the
+        hex codes and out-of-gamut flags are only written for convenience and are not read back.
         """
-        text = json.dumps(self.to_dict(), indent=2)
-        # Put lists without nested lists/dicts (one color, one row of hex codes) on a single line.
-        text = re.sub(r'\[[^\[\]{}]*\]', lambda match: ' '.join(match.group().split()), text)
-        Path(path).write_text(text + '\n')
+        Path(path).write_text(self.to_toml())
         self._dirty = False
 
     @classmethod
     def load(cls, path: Path | str) -> Self:
-        """Read a palette from a JSON file written by save()."""
-        return cls.from_dict(json.loads(Path(path).read_text()))
+        """Read a palette from a TOML file written by save()."""
+        return cls.from_dict(tomllib.loads(Path(path).read_text()))
 
     def replace_with(self, other: 'Palette') -> None:
         """Take over the colors and color model of another palette (used by Load)."""

@@ -19,7 +19,7 @@ from color_models import COLOR_MODELS
 from palette import (NUM_COLUMNS, ROW_NAMES, Gradient, Palette, Square, squares_in_column,
                      squares_in_row)
 
-SAVE_PATH = Path(__file__).with_name('palette.json')
+SAVE_PATH = Path(__file__).with_name('state.toml')
 PLOT_DELAY = 0.3  # seconds without changes before the plots are redrawn
 OUT_OF_GAMUT_PATTERN = 'repeating-linear-gradient(45deg,#bbb 0 4px,#eee 4px 8px)'
 INFO_WIDTH = '20rem'  # width of the text in the info panel

@@ -1,4 +1,4 @@
-import json
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -114,10 +114,11 @@ def test_save_and_load(palette, tmp_path: Path):
     palette.set_oklch('Vivid', 0, (0.5, 0.37, 150))
     palette.color_model = 'HSV'
     assert palette.dirty
-    path = tmp_path / 'palette.json'
+    path = tmp_path / 'state.toml'
     palette.save(path)
     assert not palette.dirty
-    data = json.loads(path.read_text())
+    data = tomllib.loads(path.read_text())
+    assert data['selected_color_model'] == 'HSV'
     assert data['oklch']['Vivid'][0] == [0.5, 0.37, 150]
     assert data['out_of_gamut']['Vivid'] == [True] + [False] * (NUM_COLUMNS - 1)
     assert data['hex']['Vivid'][0] == palette.mapped_hex('Vivid', 0)  # never null
@@ -126,9 +127,15 @@ def test_save_and_load(palette, tmp_path: Path):
     assert loaded.color_model == 'HSV' and not loaded.dirty
 
 
+def test_saved_file_has_comments(palette, tmp_path: Path):
+    path = tmp_path / 'state.toml'
+    palette.save(path)
+    assert '# Per row, the color of each column' in path.read_text()
+
+
 def test_load_rejects_incomplete_file(tmp_path: Path):
-    path = tmp_path / 'palette.json'
-    path.write_text(json.dumps({'oklch': {'Vivid': [[0.5, 0.1, 0]]}}))
+    path = tmp_path / 'state.toml'
+    path.write_text('[oklch]\nVivid = [[0.5, 0.1, 0]]\n')
     with pytest.raises(ValueError):
         Palette.load(path)
 
