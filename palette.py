@@ -11,6 +11,7 @@ from typing import Any, Self
 import tomlkit
 import tomlkit.items
 
+import color_models
 from color_models import COLOR_MODELS, RGB, Triplet, gamut_map_oklch, oklch_to_rgb, to_hex
 
 ROW_NAMES = ('Pastel', 'Vivid', 'Earth')
@@ -90,7 +91,7 @@ class Palette:
         return oklch_to_rgb(lightness, chroma, hue)
 
     def mapped_rgb(self, row: str, col: int) -> RGB:
-        """sRGB 0..1, brought into gamut by lowering chroma if needed."""
+        """sRGB 0..1, brought into gamut by lowering chroma if needed (see USE_GAMUT_MAPPING)."""
         return gamut_map_oklch(*self.oklch(row, col))
 
     def hex(self, row: str, col: int) -> str | None:
@@ -106,16 +107,35 @@ class Palette:
         """True when the square's color is inside sRGB."""
         return self.rgb(row, col) is not None
 
+    def num_out_of_gamut(self) -> int:
+        """The number of squares whose color is outside sRGB."""
+        return sum(not self.in_gamut(row, col) for row, col in all_squares())
+
     # ------------------------------------------------------------ channel values in a color model
+    def has_channel_values(self, row: str, col: int, color_model: str) -> bool:
+        """True when the square can be shown and edited in the given color model.
+
+        OKLCH can show every color, and with USE_GAMUT_MAPPING every model can. Otherwise a color
+        outside sRGB is only shown in the models whose sliders can make it (see
+        ColorModel.can_reach): in practice Munsell, and OKLCH for the rest."""
+        if color_model == 'OKLCH' or color_models.USE_GAMUT_MAPPING or self.in_gamut(row, col):
+            return True
+        return COLOR_MODELS[color_model].can_reach(*self.oklch(row, col))
+
     def channel_values(self, row: str, col: int, color_model: str) -> Triplet:
         """The channel values of a square in the given color model, in the order of its channels.
 
-        For all models except OKLCH, colors outside sRGB are first brought into gamut by lowering
-        chroma."""
+        Raises ValueError when has_channel_values() is False. With USE_GAMUT_MAPPING, colors
+        outside sRGB are first brought into gamut by lowering chroma, for all models except
+        OKLCH."""
         lightness, chroma, hue = self.oklch(row, col)
         if color_model == 'OKLCH':
             return hue, chroma, lightness * 100
-        return COLOR_MODELS[color_model].from_rgb(*self.mapped_rgb(row, col))
+        if not self.has_channel_values(row, col, color_model):
+            raise ValueError(f'{row} {col + 1} is outside sRGB, so it has no {color_model} values')
+        if color_models.USE_GAMUT_MAPPING or self.in_gamut(row, col):
+            return COLOR_MODELS[color_model].from_rgb(*self.mapped_rgb(row, col))
+        return COLOR_MODELS[color_model].from_oklch(lightness, chroma, hue)
 
     def set_channel_values(self, row: str, col: int, values: Triplet) -> None:
         """Store channel values, given in the current color model, as OKLCH."""
@@ -128,18 +148,16 @@ class Palette:
                 hue = self.oklch(row, col)[2]  # greys have no hue: keep the old one
             self.set_oklch(row, col, (lightness, chroma, hue))
 
-    def set_channel(self, squares: list[Square], channel_index: int, value: float) -> int:
+    def set_channel(self, squares: list[Square], channel_index: int, value: float) -> None:
         """Set one channel (0 = hue, except in RGB) of the given squares to `value`, in the current
-        color model. Returns the number of squares that were outside sRGB and were brought into
-        gamut because the model is not OKLCH."""
-        num_clipped = 0
-        if self._color_model != 'OKLCH':
-            num_clipped = sum(not self.in_gamut(row, col) for row, col in squares)
+        color model. Squares that have no values in this model (see has_channel_values) are left
+        unchanged."""
         for row, col in squares:
+            if not self.has_channel_values(row, col, self._color_model):
+                continue
             values = list(self.channel_values(row, col, self._color_model))
             values[channel_index] = value
             self.set_channel_values(row, col, tuple(values))
-        return num_clipped
 
     # ------------------------------------------------------------ gradients
     def gradient(self, drawn_square: Square, edited_squares: list[Square], channel_index: int,
@@ -148,10 +166,16 @@ class Palette:
 
         `drawn_square` is the square whose color is drawn; `edited_squares` are all squares the
         slider changes. A step's hex is None when setting the channel to that value would put
-        `drawn_square` or *any* of `edited_squares` outside sRGB.
+        `drawn_square` or *any* of `edited_squares` outside sRGB. Squares without values in this
+        model (see has_channel_values) are not changed by the slider, so they are left out; when
+        `drawn_square` is one of them, every step is None.
         """
         model = COLOR_MODELS[self._color_model]
         channel = model.channels[channel_index]
+        if not self.has_channel_values(*drawn_square, self._color_model):
+            return [(step / num_steps, (step + 1) / num_steps, None) for step in range(num_steps)]
+        edited_squares = [square for square in edited_squares
+                          if self.has_channel_values(*square, self._color_model)]
         values_by_square = {square: list(self.channel_values(*square, self._color_model))
                             for square in set(edited_squares) | {drawn_square}}
         steps = []
@@ -197,9 +221,14 @@ class Palette:
         document.add('oklch', per_row_table(
             'Per row, the color of each column: [lightness (0..1), chroma, hue (degrees)]',
             lambda row, col: list(self.oklch(row, col)), multiline=True))
-        document.add('hex', per_row_table(
-            'sRGB; colors outside sRGB are brought into gamut by reducing chroma',
-            self.mapped_hex, multiline=False))
+        if color_models.USE_GAMUT_MAPPING:
+            document.add('hex', per_row_table(
+                'sRGB; colors outside sRGB are brought into gamut by reducing chroma',
+                self.mapped_hex, multiline=False))
+        else:
+            document.add('hex', per_row_table(
+                'sRGB; an empty string for colors outside sRGB',
+                lambda row, col: self.hex(row, col) or '', multiline=False))
         document.add('out_of_gamut', per_row_table(
             'True where the OKLCH color is outside sRGB',
             lambda row, col: not self.in_gamut(row, col), multiline=False))

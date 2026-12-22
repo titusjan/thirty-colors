@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+import color_models
 from color_models import COLOR_MODELS
 from palette import NUM_COLUMNS, ROW_NAMES, Palette, all_squares, squares_in_column, squares_in_row
 
@@ -14,6 +15,18 @@ def palette() -> Palette:
                            for index, square in enumerate(all_squares())})
     assert all(new_palette.in_gamut(*square) for square in all_squares())
     return new_palette
+
+
+@pytest.fixture(autouse=True)
+def no_gamut_mapping(monkeypatch) -> None:
+    """Run every test with USE_GAMUT_MAPPING off, whatever it is set to in color_models.py."""
+    monkeypatch.setattr(color_models, 'USE_GAMUT_MAPPING', False)
+
+
+@pytest.fixture
+def gamut_mapping(monkeypatch) -> None:
+    """Run a test with USE_GAMUT_MAPPING switched on."""
+    monkeypatch.setattr(color_models, 'USE_GAMUT_MAPPING', True)
 
 
 def all_oklch(palette: Palette) -> dict:
@@ -77,17 +90,63 @@ def test_column_hue_edit(palette):
     assert all(palette.oklch(row, 4)[2] == pytest.approx(123) for row in ROW_NAMES)
 
 
-def test_hsl_edit_of_out_of_gamut_square_is_reported(palette):
+def test_num_out_of_gamut(palette):
+    assert palette.num_out_of_gamut() == 0
     palette.set_oklch('Vivid', 0, (0.5, 0.37, 150))
+    assert palette.num_out_of_gamut() == 1
+
+
+@pytest.mark.parametrize('color_model',
+                         [name for name in COLOR_MODELS if name not in ('OKLCH', 'Munsell')])
+def test_other_models_leave_out_of_gamut_square_alone(palette, color_model):
+    palette.set_oklch('Vivid', 0, (0.5, 0.37, 150))
+    palette.color_model = color_model
+    assert not palette.has_channel_values('Vivid', 0, color_model)
+    with pytest.raises(ValueError):
+        palette.channel_values('Vivid', 0, color_model)
+    before = palette.oklch('Vivid', 1)
+    palette.set_channel([('Vivid', 0), ('Vivid', 1)], 0, 200)
+    assert palette.oklch('Vivid', 0) == (0.5, 0.37, 150)
+    assert palette.oklch('Vivid', 1) != before
+
+
+def test_munsell_edits_out_of_gamut_square_exactly(palette):
+    palette.color_model = 'Munsell'
+    palette.set_channel_values('Vivid', 0, (150, 30, 5))  # far outside sRGB
     assert not palette.in_gamut('Vivid', 0)
+    assert palette.has_channel_values('Vivid', 0, 'Munsell')
+    palette.set_channel([('Vivid', 0)], 0, 200)
+    assert palette.channel_values('Vivid', 0, 'Munsell') == pytest.approx((200, 30, 5), abs=1e-3)
+
+
+def test_munsell_does_not_reach_extreme_color(palette):
+    # OKLCH chroma 0.2 beyond the sRGB boundary; ColorAide's Munsell does not convert it back
+    palette.set_oklch('Vivid', 0, (0.136, 0.234, 120.583))
+    assert not palette.has_channel_values('Vivid', 0, 'Munsell')
+
+
+@pytest.mark.parametrize('color_model, values', [('Okhsv', (255.5, 100, 100)),
+                                                 ('OkHWB', (255.5, 0, 0))])
+def test_edge_color_just_outside_srgb_is_reached(palette, color_model, values):
+    palette.color_model = color_model
+    palette.set_channel_values('Vivid', 0, values)
+    assert not palette.in_gamut('Vivid', 0)  # by at most 0.0002 per RGB channel
+    assert palette.has_channel_values('Vivid', 0, color_model)
+    assert palette.channel_values('Vivid', 0, color_model) == pytest.approx(values, abs=1e-3)
+
+
+def test_hsl_edit_of_out_of_gamut_square_maps_it_with_gamut_mapping(palette, gamut_mapping):
+    palette.set_oklch('Vivid', 0, (0.5, 0.37, 150))
     palette.color_model = 'HSL'
-    assert palette.set_channel([('Vivid', 0), ('Vivid', 1)], 0, 200) == 1
+    assert palette.has_channel_values('Vivid', 0, 'HSL')
+    palette.set_channel([('Vivid', 0)], 0, 200)
     assert palette.in_gamut('Vivid', 0)
 
 
 def test_oklch_edit_of_out_of_gamut_square_is_not_clipped(palette):
     palette.set_oklch('Vivid', 0, (0.5, 0.37, 150))
-    assert palette.set_channel([('Vivid', 0)], 0, 200) == 0
+    assert palette.has_channel_values('Vivid', 0, 'OKLCH')
+    palette.set_channel([('Vivid', 0)], 0, 200)
     assert palette.oklch('Vivid', 0)[1] == pytest.approx(0.37)
 
 
@@ -113,6 +172,23 @@ def test_gradient_hatches_where_any_square_leaves_gamut(palette):
     assert shared[0][2] is not None  # zero chroma is always in gamut
 
 
+def test_gradient_of_out_of_gamut_square_is_all_hatched(palette):
+    palette.set_oklch('Vivid', 0, (0.5, 0.37, 150))
+    palette.color_model = 'HSL'
+    assert all(hex_code is None for *_, hex_code in palette.gradient(('Vivid', 0),
+                                                                     [('Vivid', 0)], 0))
+    # the out-of-gamut square is not changed by a row slider, so it does not hatch the others
+    row_gradient = palette.gradient(('Vivid', 1), squares_in_row('Vivid'), 1)
+    assert any(hex_code is not None for *_, hex_code in row_gradient)
+
+
+def test_saved_hex_with_gamut_mapping(palette, gamut_mapping, tmp_path: Path):
+    palette.set_oklch('Vivid', 0, (0.5, 0.37, 150))
+    path = tmp_path / 'state.toml'
+    palette.save(path)
+    assert tomllib.loads(path.read_text())['hex']['Vivid'][0] == palette.mapped_hex('Vivid', 0)
+
+
 def test_save_and_load(palette, tmp_path: Path):
     palette.set_oklch('Vivid', 0, (0.5, 0.37, 150))
     palette.color_model = 'HSV'
@@ -124,7 +200,8 @@ def test_save_and_load(palette, tmp_path: Path):
     assert data['selected_color_model'] == 'HSV'
     assert data['oklch']['Vivid'][0] == [0.5, 0.37, 150]
     assert data['out_of_gamut']['Vivid'] == [True] + [False] * (NUM_COLUMNS - 1)
-    assert data['hex']['Vivid'][0] == palette.mapped_hex('Vivid', 0)  # never null
+    assert data['hex']['Vivid'][0] == ''  # TOML has no null
+    assert data['hex']['Vivid'][1] == palette.hex('Vivid', 1)
     loaded = Palette.load(path)
     assert all_oklch(loaded) == all_oklch(palette)
     assert loaded.color_model == 'HSV' and not loaded.dirty

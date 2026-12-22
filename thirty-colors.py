@@ -15,6 +15,7 @@ from pathlib import Path
 import plotly.graph_objects as go
 from nicegui import events, ui
 
+import color_models
 from color_models import COLOR_MODELS
 from palette import (NUM_COLUMNS, ROW_NAMES, Gradient, Palette, Square, squares_in_column,
                      squares_in_row)
@@ -24,6 +25,7 @@ PLOT_DELAY = 0.3  # seconds without changes before the plots are redrawn
 GRADIENT_DELAY = 0.3  # seconds without changes before the slider gradient bars are redrawn
 EDIT_INTERVAL = 0.05  # seconds between applying edits from the sliders and number boxes
 OUT_OF_GAMUT_PATTERN = 'repeating-linear-gradient(45deg,#bbb 0 4px,#eee 4px 8px)'
+OUT_OF_GAMUT_PLOT_COLOR = '#808080'  # colors outside sRGB are plotted gray, dotted or open
 INFO_COLUMN_WIDTH = '16rem'  # width of each of the two text columns in the info panel
 GRID_STYLE = 'grid-template-columns: 5rem repeat(9, minmax(0, 1fr)) 9rem 9rem'
 
@@ -88,6 +90,7 @@ class ChannelControl:
     """Number box + slider + gradient bar for one channel of one or more squares."""
     container: ui.column
     number_input: ui.number
+    slider: ui.slider
     gradient_bar: ui.element
     channel_index: int
     edited_squares: Callable[[], list[Square]]  # the squares this control changes
@@ -122,9 +125,13 @@ class Editor:
                                      step=channel.step, format=f'%.{channel.decimals}f') \
                 .props('dense').classes('w-full')
             gradient_bar = ui.element('div').classes('w-full h-3 rounded')
-            slider = Slider(min=channel.minimum, max=channel.maximum, step=channel.step) \
+            slider = Slider(min=channel.minimum, max=channel.maximum, step=channel.step,
+                            value=channel.minimum) \
                 .props('dense').classes('w-full')
-        slider.bind_value(number_input)
+        # An empty number box (a square without values in this model) leaves the slider where it
+        # was; _refresh() then hides its thumb.
+        slider.bind_value(number_input,
+                          backward=lambda value: slider.value if value is None else value)
 
         def changed(event: events.ValueChangeEventArguments) -> None:
             """Queue a new value from the number box or slider; see _apply_latest_edit()."""
@@ -133,7 +140,8 @@ class Editor:
             self._pending_edits.append(Edit(self._palette.color_model, edited_squares(),
                                             channel_index, event.value))
         number_input.on_value_change(changed)
-        return ChannelControl(container, number_input, gradient_bar, channel_index, edited_squares)
+        return ChannelControl(container, number_input, slider, gradient_bar, channel_index,
+                              edited_squares)
 
     def _apply_latest_edit(self) -> None:
         """Apply the latest queued edit and drop the older ones.
@@ -146,11 +154,7 @@ class Editor:
         self._pending_edits.clear()
         if edit.color_model != self._palette.color_model:
             return  # the model was switched before the edit could be applied
-        num_clipped = self._palette.set_channel(edit.squares, edit.channel_index, edit.value)
-        if num_clipped:
-            ui.notify(f'{num_clipped} square(s) were outside sRGB; editing in '
-                      f'{self._palette.color_model} '
-                      'brought them into gamut (chroma reduced).', type='warning')
+        self._palette.set_channel(edit.squares, edit.channel_index, edit.value)
         self._refresh(draw_gradients=False)
 
     def _controls_and_drawn_squares(self) -> list[tuple[ChannelControl, Square]]:
@@ -185,7 +189,7 @@ class Editor:
             ui.button('Save', on_click=self._ask_save)
             ui.button('Load', on_click=self._ask_load).props('outline')
             self._unsaved_label = ui.label('● Unsaved changes').classes('text-sm text-orange-600')
-            ui.label('Hatched = outside sRGB').classes('text-sm text-gray-500')
+            self._out_of_gamut_label = ui.label().classes('text-sm text-orange-600')
         self._square_elements: dict[Square, ui.element] = {}
         self._hue_controls: list[ChannelControl] = []
         self._row_controls: dict[str, list[ChannelControl]] = {}
@@ -216,17 +220,13 @@ class Editor:
             self._panel_title = ui.label().classes('font-bold')
             with ui.row().classes('items-start gap-6'):
                 self._swatch = ui.element('div').classes('w-24 h-24 rounded')
-                # Fixed widths, and room for a two-line warning, so the sliders next to it
-                # never move.
-                with ui.column().classes('gap-1'):
-                    with ui.row().classes('gap-4 no-wrap'):
-                        # first column: models derived from OkLab and Munsell, second: the others
-                        self._info_columns = [ui.markdown().style(f'width: {INFO_COLUMN_WIDTH}')
-                                              for _ in range(2)]
-                    self._gamut_warning = ui.label().classes('text-sm text-orange-600') \
-                        .style(f'min-height: 2.5rem; width: calc(2 * {INFO_COLUMN_WIDTH})')
+                # Fixed widths, so the sliders next to it never move.
+                with ui.row().classes('gap-4 no-wrap'):
+                    # first column: models derived from OkLab and Munsell, second: the others
+                    self._info_columns = [ui.markdown().style(f'width: {INFO_COLUMN_WIDTH}')
+                                          for _ in range(2)]
                 with ui.column():
-                    ui.label('Edit this square only').classes('text-sm text-gray-500')
+                    self._square_controls_label = ui.label().classes('text-sm')
                     with ui.row():
                         self._square_controls = [
                             self._channel_control(channels[index].name, index,
@@ -253,14 +253,30 @@ class Editor:
             square_element.style(replace=f'background:{hex_code or OUT_OF_GAMUT_PATTERN};{outline}')
             square_element.props(f'title="{hex_code or "outside sRGB"}"')
         for control, drawn_square in self._controls_and_drawn_squares():
-            value = palette.channel_values(*drawn_square, palette.color_model)
-            control.number_input.set_value(round(value[control.channel_index], 3))
+            # A square without values in this model (outside sRGB, see has_channel_values) leaves
+            # the number box empty and hides the slider's thumb, and a control that can't change
+            # any square is disabled.
+            has_values = palette.has_channel_values(*drawn_square, palette.color_model)
+            if has_values:
+                values = palette.channel_values(*drawn_square, palette.color_model)
+                control.number_input.set_value(round(values[control.channel_index], 3))
+            else:
+                control.number_input.set_value(None)
+            control.slider.classes(**{'remove' if has_values else 'add': 'no-thumb'})
+            enabled = any(palette.has_channel_values(*square, palette.color_model)
+                          for square in control.edited_squares())
+            control.number_input.set_enabled(enabled)
+            control.slider.set_enabled(enabled)
         if draw_gradients:
             self._draw_gradients()
         else:
             self._gradients_need_redraw = True
         self._update_panel()
         self._unsaved_label.set_visibility(palette.dirty)
+        num_out_of_gamut = palette.num_out_of_gamut()
+        self._out_of_gamut_label.set_text(
+            f'{num_out_of_gamut} color{"" if num_out_of_gamut == 1 else "s"} outside sRGB')
+        self._out_of_gamut_label.set_visibility(num_out_of_gamut > 0)
         self._busy = False
         self._plots_need_redraw, self._last_change_time = True, time.monotonic()
 
@@ -268,21 +284,36 @@ class Editor:
         """Fill the info panel of the selected square."""
         palette = self._palette
         row, col = self._selected_square
-        hex_code, mapped_hex_code = palette.hex(row, col), palette.mapped_hex(row, col)
+        hex_code = palette.hex(row, col)
         self._panel_title.set_text(f'Selected: {row}, column {col + 1}')
         self._swatch.style(replace=f'background:{hex_code or OUT_OF_GAMUT_PATTERN}')
+        # only used for colors outside sRGB, behind every value that is not the exact color
+        note = ' (chroma reduced)' if color_models.USE_GAMUT_MAPPING else ''
         lines_per_column: tuple[list[str], list[str]] = ([], [])
         for model_name, model in COLOR_MODELS.items():
-            values = palette.channel_values(row, col, model_name)
-            lines_per_column[model.panel_column].append(
-                f'**{model_name}** {model.format_values(values)}')
-        lines_per_column[1].append(f'**Hex** `{mapped_hex_code}`')
+            if not palette.has_channel_values(row, col, model_name):
+                text = 'outside sRGB'
+            else:
+                values = palette.channel_values(row, col, model_name)
+                text = model.format_values(values) + ('' if hex_code or model_name == 'OKLCH'
+                                                      else note)
+            lines_per_column[model.panel_column].append(f'**{model_name}** {text}')
+        if hex_code:
+            lines_per_column[1].append(f'**Hex** `{hex_code}`')
+        elif color_models.USE_GAMUT_MAPPING:
+            lines_per_column[1].append(f'**Hex** `{palette.mapped_hex(row, col)}`{note}')
+        else:
+            lines_per_column[1].append('**Hex** outside sRGB')
         for info_column, lines in zip(self._info_columns, lines_per_column):
             info_column.set_content('  \n'.join(lines))
-        self._gamut_warning.set_text(
-            '' if hex_code else
-            'Outside sRGB: all models except OKLCH, and Hex, show it with reduced chroma, '
-            'as in the plots.')
+        # A color outside sRGB that the current model can't reach (see ColorModel.can_reach),
+        # which is not expected in practice except for HSL, HSV, HWB and RGB.
+        can_edit = palette.has_channel_values(row, col, palette.color_model)
+        self._square_controls_label.set_text(
+            'Edit this square only' if can_edit else
+            f'Outside sRGB and out of reach of {palette.color_model}: edit it in OKLCH')
+        self._square_controls_label.classes(
+            replace='text-sm ' + ('text-gray-500' if can_edit else 'text-orange-600'))
 
     def _idle_timer(self) -> None:
         """Redraw the gradient bars and the plots once the values have not changed for
@@ -302,7 +333,7 @@ class Editor:
                       ('light', ['Earth', 'Vivid'], '#ffffff', '#000000'))
         for mode, rows, background, foreground in plot_modes:
             rng = random.Random(1)  # same seed every redraw, so the plots don't jump around
-            traces = [(f'{row} {col + 1}', self._palette.mapped_hex(row, col))
+            traces = [(f'{row} {col + 1}', self._plot_color(row, col))
                       for row in rows for col in range(NUM_COLUMNS)]
             rng.shuffle(traces)
             layout = dict(paper_bgcolor=background, plot_bgcolor=background,
@@ -318,8 +349,11 @@ class Editor:
                 amplitude = rng.uniform(0.5, 1.0)
                 y_values = [amplitude * math.sin(frequency1 * x + phase1)
                             + 0.4 * math.sin(frequency2 * x + phase2) for x in x_values]
+                line_style = dict(color=hex_code or OUT_OF_GAMUT_PLOT_COLOR, width=2)
+                if hex_code is None:
+                    line_style['dash'] = 'dot'
                 lines.append(go.Scatter(x=x_values, y=y_values, mode='lines', name=name,
-                                        line=dict(color=hex_code, width=2)))
+                                        line=line_style))
             points = []
             for name, hex_code in traces:
                 # centers close together, so the clusters overlap
@@ -327,12 +361,22 @@ class Editor:
                 points.append(go.Scatter(x=[rng.gauss(center_x, 0.4) for _ in range(25)],
                                          y=[rng.gauss(center_y, 0.4) for _ in range(25)],
                                          mode='markers', name=name,
-                                         marker=dict(color=hex_code, size=8)))
+                                         marker=dict(
+                                             color=hex_code or OUT_OF_GAMUT_PLOT_COLOR, size=8,
+                                             symbol='circle' if hex_code else 'circle-open')))
             title = f'{mode.capitalize()} mode: {" + ".join(rows)}'
             self._plots[mode, 'line'].update_figure(
                 go.Figure(lines, layout=dict(layout, title=title)))
             self._plots[mode, 'scatter'].update_figure(
                 go.Figure(points, layout=dict(layout, title=f'{mode.capitalize()} mode: scatter')))
+
+    def _plot_color(self, row: str, col: int) -> str | None:
+        """Hex code with which a square is plotted. None for a color outside sRGB, which is then
+        plotted as a gray dotted line or gray open circles; with USE_GAMUT_MAPPING, such a color
+        is plotted in its gamut-mapped version instead."""
+        if color_models.USE_GAMUT_MAPPING:
+            return self._palette.mapped_hex(row, col)
+        return self._palette.hex(row, col)
 
     # ------------------------------------------------------------ actions
     def _select(self, row: str, col: int) -> None:
@@ -383,6 +427,8 @@ class Editor:
 def main() -> None:
     """Build the page for one browser tab."""
     ui.page_title('Palette editor')
+    ui.add_css('.no-thumb .q-slider__thumb, .no-thumb .q-slider__selection '
+               '{ visibility: hidden; }')
     Editor(shared_palette)
 
 

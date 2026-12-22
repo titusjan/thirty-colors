@@ -5,6 +5,7 @@ ColorAide documentation: https://facelessuser.github.io/coloraide/
 All sRGB values are floats in 0..1. OKLCH uses lightness in 0..1, chroma >= 0 and hue in degrees.
 In COLOR_MODELS, every model has three channels; the first one is the hue, except for RGB.
 """
+import functools
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -16,6 +17,18 @@ from coloraide.spaces.okhsv import Okhsv
 
 type RGB = tuple[float, float, float]
 type Triplet = tuple[float, float, float]
+
+# The goal is a palette that lies entirely inside sRGB, so by default the editor does no gamut
+# mapping: a color outside sRGB is reported as such and keeps its exact OKLCH values, and only the
+# OKLCH sliders can edit it. With True, colors outside sRGB are shown, plotted and edited in the
+# other color models as their gamut-mapped version (see gamut_map_oklch); editing one of them in a
+# model other than OKLCH then stores that chroma-reduced color.
+USE_GAMUT_MAPPING = False
+
+# Largest difference (ΔEOK, the Euclidean distance in OkLab) between a color and the color that
+# its channel values in a model convert back to, for which ColorModel.can_reach() calls them
+# the same color. The conversions that work are exact to about 1e-9.
+ROUND_TRIP_TOLERANCE = 1e-6
 
 
 class OkHWB(HWB):
@@ -88,6 +101,46 @@ class ColorModel:
         lightness, chroma, hue = Color(self.space, self._coordinates(values)) \
             .convert('oklch').coords(nans=False)
         return lightness, chroma, hue
+
+    def from_oklch(self, lightness: float, chroma: float, hue: float) -> Triplet:
+        """OKLCH (lightness 0..1, chroma, hue degrees) to channel values (in UI order and units).
+
+        Works for colors outside sRGB too, but the values can then be outside the slider ranges,
+        and some models don't convert them back to the same color; see can_reach()."""
+        coordinates = Color('oklch', [lightness, chroma, hue]).convert(self.space) \
+            .coords(nans=False)
+        first, second, third = (coordinates[index] * scale
+                                for index, scale in zip(self.coordinate_indices, self.scales))
+        return first, second, third
+
+    @functools.lru_cache(maxsize=4096)  # called for every control at every refresh
+    def can_reach(self, lightness: float, chroma: float, hue: float) -> bool:
+        """True when the sliders of this model can make the OKLCH color: its channel values lie
+        within the slider ranges and convert back to the same color (see ROUND_TRIP_TOLERANCE).
+
+        This matters for colors outside sRGB (the editor shows colors inside sRGB in every model).
+        We measured with ColorAide 8.17.3, using random colors and slider positions:
+          - HSL, HSV, HWB and RGB never reach them: their slider ranges cover only sRGB.
+          - Okhsl, Okhsv and OkHWB are designed to cover exactly sRGB, yet a few slider positions
+            at saturation 100 (whiteness and blackness 0 in OkHWB), mostly around hue 255, give
+            colors up to 0.0002 (per RGB channel, 0..1) outside sRGB. Those are reached.
+          - Munsell covers much more than sRGB, and reaches most colors outside it. It does not
+            reach colors outside its slider ranges (Munsell chroma above 35, or a value below 0
+            for some very dark colors), nor some colors far outside sRGB that ColorAide does not
+            convert back to the same color. Of about 15,000 random OKLCH colors outside sRGB, the
+            unreached color closest to sRGB had an OKLCH chroma 0.06 beyond the sRGB boundary
+            (at the same lightness and hue) for lightness 0.1 to 0.9, and 0.02 beyond it for
+            near-black colors (lightness below 0.1).
+        So for a palette that is meant to lie inside sRGB, a color that only OKLCH can edit is
+        not expected in practice."""
+        values = self.from_oklch(lightness, chroma, hue)
+        for value, channel in zip(values, self.channels):
+            margin = 1e-6 * (channel.maximum - channel.minimum)  # floating-point round-off
+            if not channel.minimum - margin <= value <= channel.maximum + margin:
+                return False
+        round_trip = Color('oklch', list(self.to_oklch(*values)))
+        difference = Color('oklch', [lightness, chroma, hue]).delta_e(round_trip, method='ok')
+        return difference <= ROUND_TRIP_TOLERANCE
 
     def from_rgb(self, r: float, g: float, b: float) -> Triplet:
         """sRGB to channel values (in UI order and units). Greys get hue 0."""
@@ -176,6 +229,7 @@ def to_hex(rgb: RGB) -> str:
 def gamut_map_oklch(lightness: float, chroma: float, hue: float) -> RGB:
     """Bring an OKLCH color into sRGB by lowering only its chroma (hue and lightness are kept).
     Returns sRGB in 0..1. Colors that are already inside sRGB are returned unchanged.
+    The editor only uses this when USE_GAMUT_MAPPING is True.
 
     Uses ColorAide's 'oklch-chroma' method, which implements the gamut mapping of the CSS Color
     Level 4 specification: a binary search on OKLCH chroma.
