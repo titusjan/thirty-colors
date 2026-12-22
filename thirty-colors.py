@@ -21,6 +21,8 @@ from palette import (NUM_COLUMNS, ROW_NAMES, Gradient, Palette, Square, squares_
 
 SAVE_PATH = Path(__file__).with_name('state.toml')
 PLOT_DELAY = 0.3  # seconds without changes before the plots are redrawn
+GRADIENT_DELAY = 0.3  # seconds without changes before the slider gradient bars are redrawn
+EDIT_INTERVAL = 0.05  # seconds between applying edits from the sliders and number boxes
 OUT_OF_GAMUT_PATTERN = 'repeating-linear-gradient(45deg,#bbb 0 4px,#eee 4px 8px)'
 INFO_COLUMN_WIDTH = '16rem'  # width of each of the two text columns in the info panel
 GRID_STYLE = 'grid-template-columns: 5rem repeat(9, minmax(0, 1fr)) 9rem 9rem'
@@ -64,6 +66,23 @@ def confirm(question: str, action_label: str, on_yes: Callable[[], None]) -> Non
     dialog.open()
 
 
+class Slider(ui.slider):
+    """A slider that does not get its own changes sent back from the server, like ui.number.
+
+    Otherwise, when the server lags behind, the echoes of older positions make the thumb jump
+    back while dragging, or move back and forth after it is released."""
+    LOOPBACK = False
+
+
+@dataclass
+class Edit:
+    """A new value for one channel of some squares, from a slider or number box."""
+    color_model: str  # the color model in which the value is given
+    squares: list[Square]
+    channel_index: int
+    value: float
+
+
 @dataclass
 class ChannelControl:
     """Number box + slider + gradient bar for one channel of one or more squares."""
@@ -82,10 +101,15 @@ class Editor:
         self._selected_square: Square = ('Vivid', 0)
         self._busy = False  # suppresses change events while controls are being filled in
         self._plots_need_redraw = True
+        self._gradients_need_redraw = False
         self._last_change_time = 0.0
+        # Edits that came in since the last one was applied. Only the latest is applied, so the
+        # app never falls behind while a slider is dragged.
+        self._pending_edits: list[Edit] = []
         self._build = ui.refreshable(self._create_ui)
         self._build()
-        ui.timer(0.1, self._plot_timer)
+        ui.timer(EDIT_INTERVAL, self._apply_latest_edit)
+        ui.timer(0.1, self._idle_timer)
 
     # ------------------------------------------------------------ controls
     def _channel_control(self, label: str, channel_index: int,
@@ -98,30 +122,56 @@ class Editor:
                                      step=channel.step, format=f'%.{channel.decimals}f') \
                 .props('dense').classes('w-full')
             gradient_bar = ui.element('div').classes('w-full h-3 rounded')
-            slider = ui.slider(min=channel.minimum, max=channel.maximum, step=channel.step) \
+            slider = Slider(min=channel.minimum, max=channel.maximum, step=channel.step) \
                 .props('dense').classes('w-full')
         slider.bind_value(number_input)
 
         def changed(event: events.ValueChangeEventArguments) -> None:
-            """Apply a new value from the number box or slider to the edited squares."""
+            """Queue a new value from the number box or slider; see _apply_latest_edit()."""
             if event.value is None or self._busy:  # value is None while the number box is empty
                 return
-            num_clipped = self._palette.set_channel(edited_squares(), channel_index, event.value)
-            if num_clipped:
-                ui.notify(f'{num_clipped} square(s) were outside sRGB; editing in '
-                          f'{self._palette.color_model} '
-                          'brought them into gamut (chroma reduced).', type='warning')
-            self._refresh()
+            self._pending_edits.append(Edit(self._palette.color_model, edited_squares(),
+                                            channel_index, event.value))
         number_input.on_value_change(changed)
         return ChannelControl(container, number_input, gradient_bar, channel_index, edited_squares)
 
-    def _fill_control(self, control: ChannelControl, drawn_square: Square) -> None:
-        """Show drawn_square's value in the control and redraw its gradient bar."""
-        palette = self._palette
-        value = palette.channel_values(*drawn_square, palette.color_model)[control.channel_index]
-        control.number_input.set_value(round(value, 3))
-        gradient = palette.gradient(drawn_square, control.edited_squares(), control.channel_index)
-        control.gradient_bar.style(replace=css_gradient(gradient))
+    def _apply_latest_edit(self) -> None:
+        """Apply the latest queued edit and drop the older ones.
+
+        The gradient bars are redrawn later (see _idle_timer), because they take most of the
+        time; the squares, numbers and info panel are updated right away."""
+        if not self._pending_edits:
+            return
+        edit = self._pending_edits[-1]
+        self._pending_edits.clear()
+        if edit.color_model != self._palette.color_model:
+            return  # the model was switched before the edit could be applied
+        num_clipped = self._palette.set_channel(edit.squares, edit.channel_index, edit.value)
+        if num_clipped:
+            ui.notify(f'{num_clipped} square(s) were outside sRGB; editing in '
+                      f'{self._palette.color_model} '
+                      'brought them into gamut (chroma reduced).', type='warning')
+        self._refresh(draw_gradients=False)
+
+    def _controls_and_drawn_squares(self) -> list[tuple[ChannelControl, Square]]:
+        """All visible channel controls, each with the square whose value it shows."""
+        selected_row, selected_col = self._selected_square
+        pairs = []
+        if COLOR_MODELS[self._palette.color_model].has_hue:
+            pairs += [(control, (selected_row, col))
+                      for col, control in enumerate(self._hue_controls)]
+            pairs += [(control, (row, selected_col))
+                      for row in ROW_NAMES for control in self._row_controls[row]]
+        pairs += [(control, self._selected_square) for control in self._square_controls]
+        return pairs
+
+    def _draw_gradients(self) -> None:
+        """Redraw the gradient bars of all visible channel controls."""
+        for control, drawn_square in self._controls_and_drawn_squares():
+            gradient = self._palette.gradient(drawn_square, control.edited_squares(),
+                                              control.channel_index)
+            control.gradient_bar.style(replace=css_gradient(gradient))
+        self._gradients_need_redraw = False
 
     # ------------------------------------------------------------ layout
     def _create_ui(self) -> None:
@@ -191,24 +241,24 @@ class Editor:
         self._last_change_time = 0.0  # draw the plots right away
 
     # ------------------------------------------------------------ refresh
-    def _refresh(self) -> None:
-        """Update squares, controls and info panel to the palette; schedule a plot redraw."""
+    def _refresh(self, draw_gradients: bool = True) -> None:
+        """Update squares, controls and info panel to the palette; schedule a plot redraw.
+
+        With draw_gradients False, the gradient bars are redrawn later, by _idle_timer()."""
         palette = self._palette
-        selected_row, selected_col = self._selected_square
         self._busy = True
         for (row, col), square_element in self._square_elements.items():
             hex_code = palette.hex(row, col)
             outline = 'outline: 3px solid #2563eb;' if (row, col) == self._selected_square else ''
             square_element.style(replace=f'background:{hex_code or OUT_OF_GAMUT_PATTERN};{outline}')
             square_element.props(f'title="{hex_code or "outside sRGB"}"')
-        if COLOR_MODELS[palette.color_model].has_hue:
-            for col, control in enumerate(self._hue_controls):
-                self._fill_control(control, (selected_row, col))
-            for row in ROW_NAMES:
-                for control in self._row_controls[row]:
-                    self._fill_control(control, (row, selected_col))
-        for control in self._square_controls:
-            self._fill_control(control, self._selected_square)
+        for control, drawn_square in self._controls_and_drawn_squares():
+            value = palette.channel_values(*drawn_square, palette.color_model)
+            control.number_input.set_value(round(value[control.channel_index], 3))
+        if draw_gradients:
+            self._draw_gradients()
+        else:
+            self._gradients_need_redraw = True
         self._update_panel()
         self._unsaved_label.set_visibility(palette.dirty)
         self._busy = False
@@ -234,9 +284,13 @@ class Editor:
             'Outside sRGB: all models except OKLCH, and Hex, show it with reduced chroma, '
             'as in the plots.')
 
-    def _plot_timer(self) -> None:
-        """Redraw the plots only when the values have not changed for PLOT_DELAY seconds."""
-        if self._plots_need_redraw and time.monotonic() - self._last_change_time >= PLOT_DELAY:
+    def _idle_timer(self) -> None:
+        """Redraw the gradient bars and the plots once the values have not changed for
+        GRADIENT_DELAY and PLOT_DELAY seconds, respectively."""
+        idle_time = time.monotonic() - self._last_change_time
+        if self._gradients_need_redraw and idle_time >= GRADIENT_DELAY:
+            self._draw_gradients()
+        if self._plots_need_redraw and idle_time >= PLOT_DELAY:
             self._plots_need_redraw = False
             self._update_plots()
 
@@ -318,6 +372,7 @@ class Editor:
         """Replace the palette with the one in SAVE_PATH."""
         try:
             self._palette.replace_with(Palette.load(SAVE_PATH))
+            self._pending_edits.clear()  # they were meant for the palette before loading
         except (ValueError, KeyError) as error:
             ui.notify(f'Could not load {SAVE_PATH.name}: {error}', type='negative')
             return
