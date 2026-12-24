@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 import color_models
+import palette as palette_module
 from color_models import COLOR_MODELS, Color
 from palette import NUM_COLUMNS, ROW_NAMES, Palette, all_squares, squares_in_column, squares_in_row
 
@@ -259,3 +260,58 @@ def test_replace_with(palette):
     palette.replace_with(other)
     assert all_oklch(palette) == all_oklch(other)
     assert palette.color_model == 'HSL' and not palette.dirty
+
+
+# Per model with a hue: channel values of a grey, and of a saturated color (the hue is set apart).
+# Hues are compared with abs=1e-4, because stored OKLCH hues are rounded to 6 decimals.
+GREY_AND_SATURATED = {
+    'Okhsl': ((0, 50), (60, 50)), 'Okhsv': ((0, 50), (60, 50)),
+    'OkHWB': ((50, 50), (20, 20)), 'Munsell': ((0, 5), (6, 5)),
+    'HSL': ((0, 50), (60, 50)), 'HSV': ((0, 50), (60, 50)), 'HWB': ((50, 50), (20, 20)),
+}
+
+
+@pytest.mark.parametrize('color_model', GREY_AND_SATURATED)
+def test_grey_keeps_hue_set_in_its_model(palette, color_model):
+    grey, saturated = GREY_AND_SATURATED[color_model]
+    palette.color_model = color_model
+    palette.set_channel_values('Vivid', 0, (10, *grey))
+    palette.set_channel([('Vivid', 0)], 0, 200)  # the hue of a grey
+    assert palette.oklch('Vivid', 0)[1] <= palette_module.GREY_CHROMA
+    assert palette.channel_values('Vivid', 0, color_model)[0] == pytest.approx(200, abs=1e-4)
+    palette.set_channel([('Vivid', 0)], 1, saturated[0])  # saturate it again
+    palette.set_channel([('Vivid', 0)], 2, saturated[1])
+    assert palette.channel_values('Vivid', 0, color_model) == \
+        pytest.approx((200, *saturated), abs=1e-3)
+
+
+@pytest.mark.parametrize('color_model', ['HSV', 'Munsell'])
+def test_grey_keeps_hue_when_its_lightness_changes(palette, color_model):
+    grey, _ = GREY_AND_SATURATED[color_model]
+    palette.color_model = color_model
+    palette.set_channel_values('Vivid', 0, (200, *grey))
+    for value in (1, 3, 7, 9):
+        palette.set_channel([('Vivid', 0)], 2, value * (10 if color_model == 'HSV' else 1))
+        assert palette.channel_values('Vivid', 0, color_model)[0] == pytest.approx(200, abs=1e-4)
+
+
+def test_grey_hue_from_hsv_is_shown_in_hsl_and_hwb(palette):
+    palette.color_model = 'HSV'
+    palette.set_channel_values('Vivid', 0, (200, 0, 50))
+    for color_model in ('HSL', 'HWB'):  # these share the hue of HSV
+        assert palette.channel_values('Vivid', 0, color_model)[0] == pytest.approx(200, abs=1e-4)
+
+
+def test_grey_hue_in_okhsv_is_the_oklch_hue(palette):
+    palette.color_model = 'Okhsv'
+    palette.set_channel_values('Vivid', 0, (200, 0, 50))
+    assert palette.oklch('Vivid', 0)[2] == pytest.approx(200, abs=1e-4)
+
+
+def test_column_slider_sets_hue_of_greys(palette):
+    palette.color_model = 'HSV'
+    for row in ROW_NAMES:
+        palette.set_channel_values(row, 4, (10, 0, 30))
+    palette.set_channel(squares_in_column(4), 0, 120)
+    assert all(palette.channel_values(row, 4, 'HSV')[0] == pytest.approx(120, abs=1e-4)
+               for row in ROW_NAMES)

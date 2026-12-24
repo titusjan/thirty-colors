@@ -30,6 +30,12 @@ USE_GAMUT_MAPPING = False
 # the same color. The conversions that work are exact to about 1e-9.
 ROUND_TRIP_TOLERANCE = 1e-6
 
+# OKLCH chroma of the nearly grey color through which the hue of a grey is converted between
+# OKLCH and another model (see ColorModel.grey_hue_from_oklch).
+NEAR_GREY_CHROMA = 1e-3
+# OKLCH lightness of that nearly grey color, except in Munsell (see ColorModel._grey_lightness).
+GREY_HUE_LIGHTNESS = 0.5
+
 
 class OkHWB(HWB):
     """OkHWB: HWB built on Okhsv instead of HSV, as defined by Björn Ottosson in
@@ -165,6 +171,57 @@ class ColorModel:
         difference = Color('oklch', [lightness, chroma, hue]).delta_e(round_trip, method='ok')
         return difference <= ROUND_TRIP_TOLERANCE
 
+    # ------------------------------------------------------------ the hue of greys
+    # A grey (chroma 0) has no hue in any model, so ColorAide gives it the hue 'none', which we
+    # turn into 0. The editor stores a hue for greys anyway, in OKLCH (see Palette), so that a
+    # grey keeps its hue when saturation (or chroma) is raised again. Every conversion to another
+    # model goes through sRGB, where a grey has equal R, G and B and thus no hue at all. So we
+    # convert the hue of a grey through a nearly grey color instead: the same OKLCH hue with a
+    # tiny chroma (NEAR_GREY_CHROMA), which does have a hue in every model.
+    #
+    # The conversion is done at one lightness, GREY_HUE_LIGHTNESS, except in Munsell:
+    #   - For HSL, HSV and HWB, the hue of a nearly grey color hardly depends on its lightness:
+    #     sRGB encodes the three channels of a grey with the same curve, so a small step away from
+    #     the grey points in nearly the same RGB direction at every lightness. We measured that
+    #     between OKLCH lightness 0.1 and 0.9 the hue differs by at most 0.4 degrees at chroma
+    #     1e-3 (0.004 degrees at chroma 1e-5). With one lightness, the hue of a grey doesn't change
+    #     at all when its lightness (or value) is changed.
+    #   - It avoids black and white, where the small step is lost in round-off: converting at an
+    #     HSV value below about 1%, or near white in HSL, gave hues off by up to 180 degrees.
+    #   - Okhsl, Okhsv and OkHWB use the OKLCH hue itself, so for them nothing changes.
+    #   - Munsell hues of nearly grey colors do depend on the lightness (by up to 40 degrees
+    #     between lightness 0.1 and 0.9), so there we use the grey's own lightness, kept away
+    #     from black and white. The Munsell hue of a grey then stays the same when its value is
+    #     changed, because the stored OKLCH hue is converted again for the new lightness.
+
+    def _grey_lightness(self, lightness: float) -> float:
+        """OKLCH lightness of the nearly grey color used for converting the hue of a grey."""
+        if self.space == 'munsell':
+            return min(max(lightness, 0.05), 0.95)
+        return GREY_HUE_LIGHTNESS
+
+    def grey_hue_from_oklch(self, oklch_hue: float, lightness: float) -> float:
+        """The hue (degrees) in this model of a grey with the given OKLCH hue and lightness.
+
+        See the comment above this method for what is done and why."""
+        return self.from_oklch(self._grey_lightness(lightness), NEAR_GREY_CHROMA, oklch_hue)[0]
+
+    def grey_hue_to_oklch(self, model_hue: float, lightness: float) -> float:
+        """The OKLCH hue (degrees) of a grey that has the given hue in this model; the inverse of
+        grey_hue_from_oklch.
+
+        There is no formula for the inverse, so it is solved with Newton's method. The hue in
+        this model rises steadily with the OKLCH hue, so this converges in a few steps."""
+        oklch_hue = model_hue  # first guess
+        for _ in range(20):
+            error = _hue_difference(model_hue, self.grey_hue_from_oklch(oklch_hue, lightness))
+            if abs(error) < 1e-9:
+                break
+            slope = _hue_difference(self.grey_hue_from_oklch(oklch_hue + 0.01, lightness),
+                                    self.grey_hue_from_oklch(oklch_hue, lightness)) / 0.01
+            oklch_hue = (oklch_hue + error / slope) % 360
+        return oklch_hue
+
     def from_rgb(self, r: float, g: float, b: float) -> Triplet:
         """sRGB to channel values (in UI order and units). Greys get hue 0."""
         coordinates = Color('srgb', [r, g, b]).convert(self.space).coords(nans=False)
@@ -186,6 +243,11 @@ class ColorModel:
             value = round(values[index], channel.decimals) + 0.0  # + 0.0 turns -0.0 into 0.0
             parts.append(f'{channel.name[0]} {value:.{channel.decimals}f}')
         return ', '.join(parts)
+
+
+def _hue_difference(hue: float, other_hue: float) -> float:
+    """hue - other_hue in degrees, wrapped to -180..180."""
+    return (hue - other_hue + 180) % 360 - 180
 
 
 def _hue() -> Channel:

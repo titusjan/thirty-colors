@@ -16,6 +16,9 @@ from color_models import COLOR_MODELS, RGB, Triplet, gamut_map_oklch, oklch_to_r
 
 ROW_NAMES = ('Pastel', 'Vivid', 'Earth')
 NUM_COLUMNS = 9
+# A color with an OKLCH chroma up to this is treated as a grey: it keeps the hue it had (see
+# Palette.set_channel_values), because the other color models give greys no hue.
+GREY_CHROMA = 1e-4
 
 type Square = tuple[str, int]  # (row name, column index 0..NUM_COLUMNS-1)
 # Slider background: (start 0..1, end 0..1, hex code or None when out of gamut) per step
@@ -127,26 +130,41 @@ class Palette:
 
         Raises ValueError when has_channel_values() is False. With USE_GAMUT_MAPPING, colors
         outside sRGB are first brought into gamut by lowering chroma, for all models except
-        OKLCH."""
+        OKLCH. A grey (see GREY_CHROMA) gets the hue that its stored OKLCH hue has in the model
+        (see ColorModel.grey_hue_from_oklch); otherwise it would always get hue 0."""
         lightness, chroma, hue = self.oklch(row, col)
         if color_model == 'OKLCH':
             return hue, chroma, lightness * 100
         if not self.has_channel_values(row, col, color_model):
             raise ValueError(f'{row} {col + 1} is outside sRGB, so it has no {color_model} values')
+        model = COLOR_MODELS[color_model]
         if color_models.USE_GAMUT_MAPPING or self.in_gamut(row, col):
-            return COLOR_MODELS[color_model].from_rgb(*self.mapped_rgb(row, col))
-        return COLOR_MODELS[color_model].from_oklch(lightness, chroma, hue)
+            values = model.from_rgb(*self.mapped_rgb(row, col))
+        else:
+            values = model.from_oklch(lightness, chroma, hue)
+        if model.has_hue and chroma <= GREY_CHROMA:
+            return model.grey_hue_from_oklch(hue, lightness), values[1], values[2]
+        return values
 
     def set_channel_values(self, row: str, col: int, values: Triplet) -> None:
-        """Store channel values, given in the current color model, as OKLCH."""
+        """Store channel values, given in the current color model, as OKLCH.
+
+        For a grey (see GREY_CHROMA), the hue channel is converted to the OKLCH hue that has this
+        hue in the model (see ColorModel.grey_hue_to_oklch), and stored, so the grey keeps it
+        when its saturation is raised again. In RGB, which has no hue, a grey keeps its old
+        hue."""
         if self._color_model == 'OKLCH':
             hue, chroma, lightness_percent = values
             self.set_oklch(row, col, (lightness_percent / 100, chroma, hue))
-        else:
-            lightness, chroma, hue = COLOR_MODELS[self._color_model].to_oklch(*values)
-            if chroma <= 1e-4:
-                hue = self.oklch(row, col)[2]  # greys have no hue: keep the old one
-            self.set_oklch(row, col, (lightness, chroma, hue))
+            return
+        model = COLOR_MODELS[self._color_model]
+        lightness, chroma, hue = model.to_oklch(*values)
+        if chroma <= GREY_CHROMA:
+            if model.has_hue:
+                hue = model.grey_hue_to_oklch(values[0], lightness)
+            else:
+                hue = self.oklch(row, col)[2]
+        self.set_oklch(row, col, (lightness, chroma, hue))
 
     def set_channel(self, squares: list[Square], channel_index: int, value: float) -> None:
         """Set one channel (0 = hue, except in RGB) of the given squares to `value`, in the current
