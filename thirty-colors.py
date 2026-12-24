@@ -10,6 +10,7 @@ import random
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 import plotly.graph_objects as go
@@ -85,6 +86,13 @@ class Edit:
     value: float
 
 
+class ControlKind(Enum):
+    """Which squares a channel control changes, and which square's color its bar shows."""
+    COLUMN = 'column'  # grid slider: the hue of one column; drawn with the selected row's square
+    ROW = 'row'  # grid slider: one channel of one row; drawn with the selected column's square
+    ABSOLUTE = 'absolute'  # one channel of the selected square only
+
+
 @dataclass
 class ChannelControl:
     """Number box + slider + gradient bar for one channel of one or more squares."""
@@ -92,8 +100,10 @@ class ChannelControl:
     number_input: ui.number
     slider: ui.slider
     gradient_bar: ui.element
+    kind: ControlKind
     channel_index: int
-    edited_squares: Callable[[], list[Square]]  # the squares this control changes
+    row: str = ''  # the row of a ROW control; not used by the other kinds
+    col: int = 0  # the column of a COLUMN control; not used by the other kinds
 
 
 class Editor:
@@ -115,10 +125,10 @@ class Editor:
         ui.timer(0.1, self._idle_timer)
 
     # ------------------------------------------------------------ controls
-    def _channel_control(self, label: str, channel_index: int,
-                         edited_squares: Callable[[], list[Square]],
-                        width: str = 'w-full') -> ChannelControl:
-        """Create a number box + slider + gamut-aware gradient bar that edits edited_squares()."""
+    def _channel_control(self, label: str, kind: ControlKind, channel_index: int, row: str = '',
+                         col: int = 0, width: str = 'w-full') -> ChannelControl:
+        """Create a number box + slider + gamut-aware gradient bar of the given kind; `row` is
+        only used for ROW controls and `col` only for COLUMN controls."""
         channel = COLOR_MODELS[self._palette.color_model].channels[channel_index]
         with ui.column().classes(f'gap-0 min-w-0 {width}') as container:
             number_input = ui.number(label, min=channel.minimum, max=channel.maximum,
@@ -133,15 +143,41 @@ class Editor:
         slider.bind_value(number_input,
                           backward=lambda value: slider.value if value is None else value)
 
+        control = ChannelControl(container, number_input, slider, gradient_bar, kind,
+                                 channel_index, row, col)
+
         def changed(event: events.ValueChangeEventArguments) -> None:
             """Queue a new value from the number box or slider; see _apply_latest_edit()."""
             if event.value is None or self._busy:  # value is None while the number box is empty
                 return
-            self._pending_edits.append(Edit(self._palette.color_model, edited_squares(),
-                                            channel_index, event.value))
+            self._pending_edits.append(Edit(self._palette.color_model,
+                                            self._edited_squares(control), channel_index,
+                                            event.value))
         number_input.on_value_change(changed)
-        return ChannelControl(container, number_input, slider, gradient_bar, channel_index,
-                              edited_squares)
+        return control
+
+    def _edited_squares(self, control: ChannelControl) -> list[Square]:
+        """The squares that a channel control changes."""
+        match control.kind:
+            case ControlKind.COLUMN:
+                return squares_in_column(control.col)
+            case ControlKind.ROW:
+                return squares_in_row(control.row)
+        return [self._selected_square]
+
+    def _drawn_square(self, control: ChannelControl) -> Square:
+        """The square whose value a channel control shows, and whose color its bar is drawn with.
+
+        A grid slider changes a whole column or row, but its bar can show only one color per
+        step, so it uses the square in the selected row (column sliders) or column (row sliders).
+        """
+        selected_row, selected_col = self._selected_square
+        match control.kind:
+            case ControlKind.COLUMN:
+                return selected_row, control.col
+            case ControlKind.ROW:
+                return control.row, selected_col
+        return self._selected_square
 
     def _apply_latest_edit(self) -> None:
         """Apply the latest queued edit and drop the older ones.
@@ -157,23 +193,18 @@ class Editor:
         self._palette.set_channel(edit.squares, edit.channel_index, edit.value)
         self._refresh(draw_gradients=False)
 
-    def _controls_and_drawn_squares(self) -> list[tuple[ChannelControl, Square]]:
-        """All visible channel controls, each with the square whose value it shows."""
-        selected_row, selected_col = self._selected_square
-        pairs = []
+    def _visible_controls(self) -> list[ChannelControl]:
+        """All visible channel controls: the grid sliders (not in RGB) and the absolute ones."""
+        controls = []
         if COLOR_MODELS[self._palette.color_model].has_hue:
-            pairs += [(control, (selected_row, col))
-                      for col, control in enumerate(self._hue_controls)]
-            pairs += [(control, (row, selected_col))
-                      for row in ROW_NAMES for control in self._row_controls[row]]
-        pairs += [(control, self._selected_square) for control in self._square_controls]
-        return pairs
+            controls += self._hue_controls + sum(self._row_controls.values(), [])
+        return controls + self._absolute_controls
 
     def _draw_gradients(self) -> None:
         """Redraw the gradient bars of all visible channel controls."""
-        for control, drawn_square in self._controls_and_drawn_squares():
-            gradient = self._palette.gradient(drawn_square, control.edited_squares(),
-                                              control.channel_index)
+        for control in self._visible_controls():
+            gradient = self._palette.gradient(self._drawn_square(control),
+                                              self._edited_squares(control), control.channel_index)
             control.gradient_bar.style(replace=css_gradient(gradient))
         self._gradients_need_redraw = False
 
@@ -197,8 +228,7 @@ class Editor:
             ui.label('')
             for col in range(NUM_COLUMNS):
                 self._hue_controls.append(
-                    self._channel_control(f'Hue {col + 1}', 0,
-                                          lambda col=col: squares_in_column(col)))
+                    self._channel_control(f'Hue {col + 1}', ControlKind.COLUMN, 0, col=col))
             ui.label('')
             ui.label('')
             for row in ROW_NAMES:
@@ -208,8 +238,7 @@ class Editor:
                     square_element.on('click', lambda row=row, col=col: self._select(row, col))
                     self._square_elements[row, col] = square_element
                 self._row_controls[row] = [
-                    self._channel_control(channels[index].name, index,
-                                          lambda row=row: squares_in_row(row))
+                    self._channel_control(channels[index].name, ControlKind.ROW, index, row=row)
                     for index in (1, 2)]
         if not model.has_hue:
             # RGB: no hue, so the column and row sliders have no meaning. They are hidden but
@@ -226,11 +255,11 @@ class Editor:
                     self._info_columns = [ui.markdown().style(f'width: {INFO_COLUMN_WIDTH}')
                                           for _ in range(2)]
                 with ui.column():
-                    self._square_controls_label = ui.label().classes('text-sm')
+                    self._absolute_controls_label = ui.label().classes('text-sm')
                     with ui.row():
-                        self._square_controls = [
-                            self._channel_control(channels[index].name, index,
-                                                  lambda: [self._selected_square], width='w-40')
+                        self._absolute_controls = [
+                            self._channel_control(channels[index].name, ControlKind.ABSOLUTE,
+                                                  index, width='w-40')
                             for index in range(3)]
         self._plots: dict[tuple[str, str], ui.plotly] = {}
         with ui.grid(columns=2).classes('w-full'):
@@ -252,7 +281,8 @@ class Editor:
             outline = 'outline: 3px solid #2563eb;' if (row, col) == self._selected_square else ''
             square_element.style(replace=f'background:{hex_code or OUT_OF_GAMUT_PATTERN};{outline}')
             square_element.props(f'title="{hex_code or "outside sRGB"}"')
-        for control, drawn_square in self._controls_and_drawn_squares():
+        for control in self._visible_controls():
+            drawn_square = self._drawn_square(control)
             # A square without values in this model (outside sRGB, see has_channel_values) leaves
             # the number box empty and hides the slider's thumb, and a control that can't change
             # any square is disabled.
@@ -264,7 +294,7 @@ class Editor:
                 control.number_input.set_value(None)
             control.slider.classes(**{'remove' if has_values else 'add': 'no-thumb'})
             enabled = any(palette.has_channel_values(*square, palette.color_model)
-                          for square in control.edited_squares())
+                          for square in self._edited_squares(control))
             control.number_input.set_enabled(enabled)
             control.slider.set_enabled(enabled)
         if draw_gradients:
@@ -309,10 +339,10 @@ class Editor:
         # A color outside sRGB that the current model can't reach (see ColorModel.can_reach),
         # which is not expected in practice except for HSL, HSV, HWB and RGB.
         can_edit = palette.has_channel_values(row, col, palette.color_model)
-        self._square_controls_label.set_text(
+        self._absolute_controls_label.set_text(
             'Edit this square only' if can_edit else
             f'Outside sRGB and out of reach of {palette.color_model}: edit it in OKLCH')
-        self._square_controls_label.classes(
+        self._absolute_controls_label.classes(
             replace='text-sm ' + ('text-gray-500' if can_edit else 'text-orange-600'))
 
     def _idle_timer(self) -> None:

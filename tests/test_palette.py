@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 import color_models
-from color_models import COLOR_MODELS
+from color_models import COLOR_MODELS, Color
 from palette import NUM_COLUMNS, ROW_NAMES, Palette, all_squares, squares_in_column, squares_in_row
 
 
@@ -125,11 +125,24 @@ def test_munsell_does_not_reach_extreme_color(palette):
     assert not palette.has_channel_values('Vivid', 0, 'Munsell')
 
 
-@pytest.mark.parametrize('color_model, values', [('Okhsv', (255.5, 100, 100)),
-                                                 ('OkHWB', (255.5, 0, 0))])
-def test_edge_color_just_outside_srgb_is_reached(palette, color_model, values):
+EDGE_COLORS = [('Okhsv', (255.5, 100, 100)), ('OkHWB', (255.5, 0, 0))]  # 0.0002 outside sRGB
+
+
+@pytest.mark.parametrize('color_model, values', EDGE_COLORS)
+def test_edge_color_is_clipped_to_srgb(palette, color_model, values):
     palette.color_model = color_model
     palette.set_channel_values('Vivid', 0, values)
+    assert palette.in_gamut('Vivid', 0)
+    # clipping moves the color by at most 0.0002 per RGB channel, which is about 0.004 here
+    assert palette.channel_values('Vivid', 0, color_model) == pytest.approx(values, abs=0.01)
+
+
+@pytest.mark.parametrize('color_model, values', EDGE_COLORS)
+def test_stored_edge_color_just_outside_srgb_is_reached(palette, color_model, values):
+    model = COLOR_MODELS[color_model]
+    lightness, chroma, hue = Color(model.space, [values[0], values[1] / 100, values[2] / 100]) \
+        .convert('oklch').coords(nans=False)
+    palette.set_oklch('Vivid', 0, (lightness, chroma, hue))  # as if made in OKLCH
     assert not palette.in_gamut('Vivid', 0)  # by at most 0.0002 per RGB channel
     assert palette.has_channel_values('Vivid', 0, color_model)
     assert palette.channel_values('Vivid', 0, color_model) == pytest.approx(values, abs=1e-3)
@@ -170,6 +183,24 @@ def test_gradient_hatches_where_any_square_leaves_gamut(palette):
     num_hatched_own = sum(hex_code is None for *_, hex_code in own)
     assert num_hatched_shared >= num_hatched_own
     assert shared[0][2] is not None  # zero chroma is always in gamut
+
+
+@pytest.mark.parametrize('color_model', [name for name, model in COLOR_MODELS.items()
+                                         if not model.can_leave_srgb and model.has_hue])
+def test_gradients_of_models_that_cannot_leave_srgb_are_never_hatched(palette, color_model):
+    palette.color_model = color_model
+    for col in range(NUM_COLUMNS):  # the edges of the ranges, where Ok* models overshoot sRGB
+        palette.set_channel_values('Vivid', col, (255.5 + col, 100, 100))
+        palette.set_channel_values('Earth', col, (255.5 + col, 0, 0))
+    gradients = []
+    for row in ('Vivid', 'Earth'):
+        gradients += [palette.gradient((row, col), [(row, col)], channel_index)
+                      for col in range(NUM_COLUMNS) for channel_index in range(3)]  # absolute
+        gradients += [palette.gradient((row, 0), squares_in_row(row), channel_index)
+                      for channel_index in (1, 2)]  # row sliders
+        gradients += [palette.gradient((row, col), squares_in_column(col), 0)
+                      for col in range(NUM_COLUMNS)]  # column (hue) sliders
+    assert all(hex_code is not None for gradient in gradients for *_, hex_code in gradient)
 
 
 def test_gradient_of_out_of_gamut_square_is_all_hatched(palette):

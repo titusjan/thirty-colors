@@ -116,3 +116,22 @@ def test_okhwb_inverse_matches_ottosson(rgb):
     _, saturation, value = COLOR_MODELS['Okhsv'].from_rgb(*rgb)
     assert value == pytest.approx(100 - blackness, abs=1e-6)
     assert saturation == pytest.approx(100 * (1 - whiteness / (100 - blackness)), abs=1e-6)
+
+
+def test_only_oklch_and_munsell_can_leave_srgb():
+    assert [name for name, model in COLOR_MODELS.items() if model.can_leave_srgb] == \
+        ['OKLCH', 'Munsell']
+
+
+# Slider positions at the edges of the ranges, where Okhsl, Okhsv and OkHWB overshoot sRGB a bit
+EDGE_HUES = [hue / 2 for hue in range(720)]
+
+
+@pytest.mark.parametrize('name', [name for name, model in COLOR_MODELS.items()
+                                  if not model.can_leave_srgb and model.has_hue])
+def test_models_that_cannot_leave_srgb_stay_inside_at_the_edges(name):
+    model = COLOR_MODELS[name]
+    for hue in EDGE_HUES:
+        for second, third in ((100, 100), (100, 50), (0, 0), (100, 0), (0, 100)):
+            assert model.to_rgb(hue, second, third) is not None
+            assert oklch_to_rgb(*model.to_oklch(hue, second, third)) is not None

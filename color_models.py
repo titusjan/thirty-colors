@@ -76,6 +76,9 @@ class ColorModel:
     display_order: tuple[int, int, int]
     panel_column: int  # column of the info panel: 0 (OkLab-based models and Munsell) or 1
     has_hue: bool  # False for RGB: then the column (hue) and row sliders are not used
+    # True when slider positions can give colors outside sRGB: only OKLCH and Munsell. The other
+    # models are meant to cover exactly sRGB, so their colors are clipped to it (see to_rgb).
+    can_leave_srgb: bool = False
 
     def _coordinates(self, values: Triplet) -> list[float]:
         """Channel values (in UI order and units) to ColorAide coordinates of `space`."""
@@ -84,12 +87,24 @@ class ColorModel:
             coordinates[index] = value / scale
         return coordinates
 
+    def _srgb(self, values: Triplet) -> Color:
+        """Channel values (in UI order and units) as an sRGB Color, clipped to sRGB for models
+        that can't leave it (can_leave_srgb False).
+
+        Those models are meant to cover exactly sRGB. HSL, HSV, HWB and RGB stay inside it, apart
+        from floating-point round-off. Okhsl, Okhsv and OkHWB give a few colors up to 0.0002 (per
+        RGB channel, 0..1) outside sRGB, at saturation 100 (whiteness and blackness 0 in OkHWB),
+        mostly around hue 255 (see can_reach); clipping moves those onto the sRGB boundary."""
+        rgb = Color(self.space, self._coordinates(values)).convert('srgb')
+        return rgb if self.can_leave_srgb else rgb.clip()
+
     def to_rgb(self, *values: float) -> RGB | None:
         """Channel values (in UI order and units) to sRGB, or None if outside the sRGB gamut.
 
-        "In gamut" uses ColorAide's default tolerance of 0.000075 per sRGB channel, which absorbs
-        floating-point round-off (ColorAide docs, "Gamut Mapping" page, section "Tolerance")."""
-        rgb = Color(self.space, self._coordinates(values)).convert('srgb')
+        Only OKLCH and Munsell return None (see can_leave_srgb). "In gamut" uses ColorAide's
+        default tolerance of 0.000075 per sRGB channel, which absorbs floating-point round-off
+        (ColorAide docs, "Gamut Mapping" page, section "Tolerance")."""
+        rgb = self._srgb(values)
         if not rgb.in_gamut():
             return None
         return tuple(rgb.clip().coords())
@@ -97,7 +112,13 @@ class ColorModel:
     def to_oklch(self, *values: float) -> Triplet:
         """Channel values (in UI order and units) to OKLCH (lightness 0..1, chroma, hue degrees).
 
-        Works for colors outside sRGB too. Greys get hue 0."""
+        Gives colors outside sRGB only for OKLCH and Munsell; the other models are clipped to
+        sRGB (see to_rgb). Greys get hue 0."""
+        lightness, chroma, hue = self._srgb(values).convert('oklch').coords(nans=False)
+        return lightness, chroma, hue
+
+    def _unclipped_oklch(self, values: Triplet) -> Triplet:
+        """Like to_oklch, but without clipping to sRGB; used by can_reach."""
         lightness, chroma, hue = Color(self.space, self._coordinates(values)) \
             .convert('oklch').coords(nans=False)
         return lightness, chroma, hue
@@ -123,7 +144,9 @@ class ColorModel:
           - HSL, HSV, HWB and RGB never reach them: their slider ranges cover only sRGB.
           - Okhsl, Okhsv and OkHWB are designed to cover exactly sRGB, yet a few slider positions
             at saturation 100 (whiteness and blackness 0 in OkHWB), mostly around hue 255, give
-            colors up to 0.0002 (per RGB channel, 0..1) outside sRGB. Those are reached.
+            colors up to 0.0002 (per RGB channel, 0..1) outside sRGB. Those are reached, so such
+            a color (for instance made in OKLCH) can be shown and edited in these models. Editing
+            it there stores the clipped color, which is inside sRGB (see to_oklch).
           - Munsell covers much more than sRGB, and reaches most colors outside it. It does not
             reach colors outside its slider ranges (Munsell chroma above 35, or a value below 0
             for some very dark colors), nor some colors far outside sRGB that ColorAide does not
@@ -138,7 +161,7 @@ class ColorModel:
             margin = 1e-6 * (channel.maximum - channel.minimum)  # floating-point round-off
             if not channel.minimum - margin <= value <= channel.maximum + margin:
                 return False
-        round_trip = Color('oklch', list(self.to_oklch(*values)))
+        round_trip = Color('oklch', list(self._unclipped_oklch(values)))
         difference = Color('oklch', [lightness, chroma, hue]).delta_e(round_trip, method='ok')
         return difference <= ROUND_TRIP_TOLERANCE
 
@@ -183,7 +206,8 @@ COLOR_MODELS: dict[str, ColorModel] = {
     'OKLCH': ColorModel('oklch', (_hue(), Channel('Chroma', 0, 0.37, 0.005, 3),
                                   Channel('Lightness', 0, 100, 0.5, 1)),
                         coordinate_indices=(2, 1, 0), scales=(1, 1, 100),
-                        display_order=(2, 1, 0), panel_column=0, has_hue=True),
+                        display_order=(2, 1, 0), panel_column=0, has_hue=True,
+                        can_leave_srgb=True),
     'Okhsl': ColorModel('okhsl', (_hue(), _percent('Saturation'), _percent('Lightness')),
                         HUE_FIRST, PERCENT, HUE_FIRST, panel_column=0, has_hue=True),
     'Okhsv': ColorModel('okhsv', (_hue(), _percent('Saturation'), _percent('Value')),
@@ -195,7 +219,8 @@ COLOR_MODELS: dict[str, ColorModel] = {
     'Munsell': ColorModel('munsell', (_hue(), Channel('Chroma', 0, 35, 0.1, 1),
                                       Channel('Value', 0, 10, 0.05, 2)),
                           coordinate_indices=(0, 2, 1), scales=(1, 1, 1),
-                          display_order=HUE_FIRST, panel_column=0, has_hue=True),
+                          display_order=HUE_FIRST, panel_column=0, has_hue=True,
+                          can_leave_srgb=True),
     'HSL': ColorModel('hsl', (_hue(), _percent('Saturation'), _percent('Lightness')),
                       HUE_FIRST, PERCENT, HUE_FIRST, panel_column=1, has_hue=True),
     'HSV': ColorModel('hsv', (_hue(), _percent('Saturation'), _percent('Value')),
