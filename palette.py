@@ -15,7 +15,7 @@ doesn't bring back the same grid values.
 
 The colors stay stored in OKLCH, also while editing: a square outside sRGB has no values in most
 models (see _has_values), but its color must be kept. The state file stores everything in OKLCH:
-the colors, and the baseline and offset of every square (see to_toml).
+the absolute colors, and the baseline and offset of every square (see to_toml).
 """
 import math
 import tomllib
@@ -520,13 +520,13 @@ class Palette:
     def to_toml(self) -> str:
         """The palette as TOML text, with comments; see save()."""
         document = tomlkit.document()
-        document.add(tomlkit.comment('State of the palette editor (thirty-colors.py).'))
-        document.add(tomlkit.comment('Only selected_color_model, [oklch] and [baseline] are read '
-                                     'back; [offset], [hex] and'))
-        document.add(tomlkit.comment('[out_of_gamut] are written for convenience.'))
+        for line in ('State of the palette editor (thirty-colors.py).',
+                     '[state] is read back when loading; all colors in it are OKLCH:',
+                     '[lightness (0..1), chroma, hue (degrees)].',
+                     '[derived] is computed from [state] and only written for convenience; it is',
+                     'ignored when loading.'):
+            document.add(tomlkit.comment(line))
         document.add(tomlkit.nl())
-        document.add('selected_color_model', self._color_model)
-        document['selected_color_model'].comment(', '.join(COLOR_MODELS))
 
         def per_row_table(comment: str, func: Callable[[str, int], Any],
                           multiline: bool) -> tomlkit.items.Table:
@@ -541,30 +541,38 @@ class Palette:
                 table.add(row, array.multiline(multiline))
             return table
 
-        document.add('oklch', per_row_table(
-            'Per row, the color of each column: [lightness (0..1), chroma, hue (degrees)]',
+        state = tomlkit.table()
+        state.add('selected_color_model', self._color_model)
+        state['selected_color_model'].comment(', '.join(COLOR_MODELS))
+        state.add('absolute', per_row_table(
+            'Per row, the color of each column (its absolute color): the palette itself.',
             lambda row, col: list(self.oklch(row, col)), multiline=True))
-        document.add('baseline', per_row_table(
-            'Per row, the baseline color (set by the grid sliders) of each column, in OKLCH like\n'
-            '[oklch]. The grid sliders work in the selected color model, where one value per\n'
-            'slider gives each square of its column or row a different OKLCH color, so the\n'
-            'baselines are stored per square. When read, the grid values are their averages.',
+        state.add('baseline', per_row_table(
+            'Per row, the baseline of each column: the grid sliders, not part of the palette.\n'
+            'The grid sliders work in the selected color model, where one value per slider\n'
+            'gives each square of its column or row a different OKLCH color, so the baselines\n'
+            'are stored per square. When loading, the grid sliders get their averages.',
             lambda row, col: list(self.baseline_oklch(row, col)), multiline=True))
-        document.add('offset', per_row_table(
-            'Per row, the offset of each column: [oklch] - [baseline], as [lightness, chroma,\n'
-            'hue (-180..180)]',
+        document.add('state', state)
+
+        derived = tomlkit.table()
+        derived.add('offset', per_row_table(
+            'Per row, the offset of each column: absolute - baseline, as [lightness, chroma,\n'
+            'hue (-180..180)] in OKLCH.',
             self._oklch_offset, multiline=True))
         if color_models.USE_GAMUT_MAPPING:
-            document.add('hex', per_row_table(
-                'sRGB; colors outside sRGB are brought into gamut by reducing chroma',
+            derived.add('hex', per_row_table(
+                'sRGB of the absolute colors; colors outside sRGB are brought into gamut by\n'
+                'reducing chroma.',
                 self.mapped_hex, multiline=False))
         else:
-            document.add('hex', per_row_table(
-                'sRGB; an empty string for colors outside sRGB',
+            derived.add('hex', per_row_table(
+                'sRGB of the absolute colors; an empty string for colors outside sRGB.',
                 lambda row, col: self.hex(row, col) or '', multiline=False))
-        document.add('out_of_gamut', per_row_table(
-            'True where the OKLCH color is outside sRGB',
+        derived.add('out_of_gamut', per_row_table(
+            'True where the absolute color is outside sRGB.',
             lambda row, col: not self.in_gamut(row, col), multiline=False))
+        document.add('derived', derived)
         return tomlkit.dumps(document)
 
     def _oklch_offset(self, row: str, col: int) -> list[float]:
@@ -578,28 +586,29 @@ class Palette:
     def from_dict(cls, data: dict[str, Any]) -> Self:
         """Create a palette from the parsed contents of a state file written by save().
 
-        Only 'oklch', 'baseline' and 'selected_color_model' are read. Without 'baseline' (files
-        written before baselines existed), the baselines are averages of the colors."""
+        Only [state] is read: selected_color_model, absolute and baseline. Without baseline,
+        the grid values are averages of the colors."""
+        state = data['state']
 
         def per_square(table_name: str) -> dict[Square, Triplet]:
-            """The OKLCH triplets of a per-row table."""
-            rows = data[table_name]
+            """The OKLCH triplets of a per-row table in [state]."""
+            rows = state[table_name]
             bad_rows = [row for row in ROW_NAMES if len(rows.get(row, [])) != NUM_COLUMNS]
             if bad_rows:
-                raise ValueError(f'State file needs {NUM_COLUMNS} colors in [{table_name}] for '
-                                 f'row(s): {", ".join(bad_rows)}')
+                raise ValueError(f'State file needs {NUM_COLUMNS} colors in [state.{table_name}] '
+                                 f'for row(s): {", ".join(bad_rows)}')
             return {(row, col): tuple(rows[row][col]) for row, col in all_squares()}
 
-        baseline_by_square = per_square('baseline') if 'baseline' in data else None
-        return cls(per_square('oklch'), data.get('selected_color_model', 'OKLCH'),
+        baseline_by_square = per_square('baseline') if 'baseline' in state else None
+        return cls(per_square('absolute'), state.get('selected_color_model', 'OKLCH'),
                    baseline_by_square)
 
     def save(self, path: Path | str) -> None:
         """Write the palette to a TOML file and mark it as saved.
 
-        The OKLCH colors and baselines (per row) and the selected color model are the reference
-        values; the offsets, hex codes and out-of-gamut flags are only written for convenience
-        and are not read back."""
+        [state] (the selected color model, and the absolute colors and baselines in OKLCH) is
+        read back; [derived] (offsets, hex codes and out-of-gamut flags) is only written for
+        convenience."""
         Path(path).write_text(self.to_toml())
         self._dirty = False
 
