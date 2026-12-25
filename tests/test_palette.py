@@ -522,3 +522,15 @@ def test_palette_without_baselines_gets_averages(palette):
         assert loaded.baseline_values(row, 0)[1] == pytest.approx(
             sum(saturations) / NUM_COLUMNS, abs=1e-3)
     assert all(loaded.oklch(*square) == palette.oklch(*square) for square in all_squares())
+
+
+def test_reset_offsets(palette):
+    palette.set_oklch('Vivid', 0, (0.5, 0.37, 150))  # outside sRGB: no offset in HSV
+    palette.color_model = 'HSV'
+    palette.set_offset('Earth', 3, 1, 12)
+    palette.reset_offsets()
+    assert all(palette.oklch(*square) == palette.baseline_oklch(*square)
+               for square in all_squares())
+    assert all(palette.offset(*square) == (0, 0, 0) for square in all_squares()
+               if palette.has_offset(*square))
+    assert palette.has_offset('Vivid', 0) and palette.dirty

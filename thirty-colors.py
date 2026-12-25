@@ -243,13 +243,15 @@ class Editor:
         palette = self._palette
         model = COLOR_MODELS[palette.color_model]
         channels = model.channels
-        with ui.row().classes('items-center gap-4'):
+        with ui.row().classes('items-center gap-4 w-full'):
             ui.select(list(COLOR_MODELS), value=palette.color_model, label='Color model',
                       on_change=self._change_color_model).classes('w-40')
             ui.button('Save', on_click=self._ask_save)
             ui.button('Load', on_click=self._ask_load).props('outline')
             self._unsaved_label = ui.label('● Unsaved changes').classes('text-sm text-orange-600')
             self._out_of_gamut_label = ui.label().classes('text-sm text-orange-600')
+            ui.space()
+            ui.button('Reset offsets', on_click=self._ask_reset_offsets).props('outline')
         self._square_elements: dict[Square, ui.element] = {}
         self._hue_controls: list[ChannelControl] = []
         self._row_controls: dict[str, list[ChannelControl]] = {}
@@ -504,6 +506,17 @@ class Editor:
         """Switch the color model used for editing and rebuild the UI."""
         self._palette.color_model = event.value
         self._build.refresh()
+
+    def _ask_reset_offsets(self) -> None:
+        """Ask for confirmation, then set the offsets of all squares to zero."""
+        confirm('Reset the offsets of all squares to zero? Every color becomes its baseline '
+                '(the grid sliders).', 'Reset', self._reset_offsets)
+
+    def _reset_offsets(self) -> None:
+        """Set the offsets of all squares to zero."""
+        self._palette.reset_offsets()
+        self._pending_edits.clear()  # they were meant for the colors before the reset
+        self._refresh()
 
     def _ask_save(self) -> None:
         """Ask for confirmation, then save the palette."""

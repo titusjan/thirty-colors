@@ -427,6 +427,15 @@ class Palette:
         self._offset_by_square[row, col][channel_index] = value
         self._apply_offset((row, col))
 
+    def reset_offsets(self) -> None:
+        """Set the offsets of all squares to zero: every color becomes its baseline. This also
+        applies to squares without an offset in the selected model (see has_offset)."""
+        self._oklch_by_square = dict(self._baseline_by_square)
+        self._compute_offsets()
+        for offset in self._offset_by_square.values():
+            offset[:] = [0.0, 0.0, 0.0]  # instead of round-off from the OKLCH conversions
+        self._dirty = True
+
     def _color_values(self, baseline: Triplet, offset: list[float]) -> list[float]:
         """baseline + offset in the selected model, with the hue wrapped to 0..360 and the other
         channels clipped to their slider ranges."""
