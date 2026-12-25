@@ -246,12 +246,14 @@ def test_save_and_load(palette, tmp_path: Path):
     assert not palette.dirty
     data = tomllib.loads(path.read_text())
     assert data['state']['selected_color_model'] == 'HSV'
-    assert data['state']['absolute']['Vivid'][0] == [0.5, 0.37, 150]
+    assert data['derived']['absolute']['Vivid'][0] == [0.5, 0.37, 150]
     assert data['derived']['out_of_gamut']['Vivid'] == [True] + [False] * (NUM_COLUMNS - 1)
     assert data['derived']['hex']['Vivid'][0] == ''  # TOML has no null
     assert data['derived']['hex']['Vivid'][1] == palette.hex('Vivid', 1)
     loaded = Palette.load(path)
-    assert all_oklch(loaded) == all_oklch(palette)
+    # the colors are computed as baseline + offset, both rounded to 6 decimals
+    assert all(loaded.oklch(*square) == pytest.approx(palette.oklch(*square), abs=2e-6)
+               for square in all_squares())
     assert loaded.color_model == 'HSV' and not loaded.dirty
 
 
@@ -263,7 +265,7 @@ def test_saved_file_has_comments(palette, tmp_path: Path):
 
 def test_load_rejects_incomplete_file(tmp_path: Path):
     path = tmp_path / 'state.toml'
-    path.write_text('[state.absolute]\nVivid = [[0.5, 0.1, 0]]\n')
+    path.write_text('[state.baseline]\nVivid = [[0.5, 0.1, 0]]\n')
     with pytest.raises(ValueError):
         Palette.load(path)
 
@@ -483,11 +485,12 @@ def test_baselines_and_offsets_are_saved_in_oklch(palette, tmp_path: Path):
         assert tuple(data['state']['baseline'][row][col]) == palette.baseline_oklch(row, col)
         lightness, chroma, hue = palette.oklch(row, col)
         base_lightness, base_chroma, base_hue = palette.baseline_oklch(row, col)
-        assert data['derived']['offset'][row][col] == pytest.approx(
+        assert data['state']['offset'][row][col] == pytest.approx(
             [lightness - base_lightness, chroma - base_chroma,
              (hue - base_hue + 180) % 360 - 180], abs=1e-6)
     loaded = Palette.load(path)
-    assert all(loaded.oklch(*square) == palette.oklch(*square) for square in all_squares())
+    assert all(loaded.oklch(*square) == pytest.approx(palette.oklch(*square), abs=2e-6)
+               for square in all_squares())
     assert all(loaded.baseline_oklch(*square) == pytest.approx(palette.baseline_oklch(*square),
                                                                abs=1e-4)
                for square in all_squares())
@@ -495,11 +498,18 @@ def test_baselines_and_offsets_are_saved_in_oklch(palette, tmp_path: Path):
     assert loaded.offset('Vivid', 2)[1] == pytest.approx(7, abs=1e-3)
 
 
-def test_state_file_without_baselines_gets_averages(palette):
+def test_state_file_without_offsets_has_colors_equal_to_baselines(palette):
     data = tomllib.loads(palette.to_toml())
-    del data['state']['baseline']
-    data['state']['selected_color_model'] = 'HSV'
+    del data['state']['offset']
     loaded = Palette.from_dict(data)
+    assert all(loaded.oklch(*square) == tuple(data['state']['baseline'][square[0]][square[1]])
+               for square in all_squares())
+    assert all(loaded.offset(*square) == pytest.approx((0, 0, 0), abs=1e-3)
+               for square in all_squares())
+
+
+def test_palette_without_baselines_gets_averages(palette):
+    loaded = Palette({square: palette.oklch(*square) for square in all_squares()}, 'HSV')
     for col in range(NUM_COLUMNS):  # one hue per column: the average of the column
         hues = [loaded.channel_values(row, col, 'HSV')[0] for row in ROW_NAMES]
         baseline_hues = {round(loaded.baseline_values(row, col)[0], 3) for row in ROW_NAMES}

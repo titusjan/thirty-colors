@@ -15,7 +15,8 @@ doesn't bring back the same grid values.
 
 The colors stay stored in OKLCH, also while editing: a square outside sRGB has no values in most
 models (see _has_values), but its color must be kept. The state file stores everything in OKLCH:
-the absolute colors, and the baseline and offset of every square (see to_toml).
+the baseline and offset of every square, from which the colors are computed when loading,
+and the colors themselves for convenience (see to_toml).
 """
 import math
 import tomllib
@@ -521,8 +522,9 @@ class Palette:
         """The palette as TOML text, with comments; see save()."""
         document = tomlkit.document()
         for line in ('State of the palette editor (thirty-colors.py).',
-                     '[state] is read back when loading; all colors in it are OKLCH:',
-                     '[lightness (0..1), chroma, hue (degrees)].',
+                     '[state] is read back when loading; all values in it are OKLCH:',
+                     '[lightness (0..1), chroma, hue (degrees)]. The colors of the palette are',
+                     'baseline + offset.',
                      '[derived] is computed from [state] and only written for convenience; it is',
                      'ignored when loading.'):
             document.add(tomlkit.comment(line))
@@ -544,22 +546,22 @@ class Palette:
         state = tomlkit.table()
         state.add('selected_color_model', self._color_model)
         state['selected_color_model'].comment(', '.join(COLOR_MODELS))
-        state.add('absolute', per_row_table(
-            'Per row, the color of each column (its absolute color): the palette itself.',
-            lambda row, col: list(self.oklch(row, col)), multiline=True))
         state.add('baseline', per_row_table(
             'Per row, the baseline of each column: the grid sliders, not part of the palette.\n'
             'The grid sliders work in the selected color model, where one value per slider\n'
             'gives each square of its column or row a different OKLCH color, so the baselines\n'
             'are stored per square. When loading, the grid sliders get their averages.',
             lambda row, col: list(self.baseline_oklch(row, col)), multiline=True))
+        state.add('offset', per_row_table(
+            'Per row, the offset of each column: absolute - baseline, as [lightness, chroma,\n'
+            'hue (-180..180)]. When loading without offsets, they are all zero.',
+            self._oklch_offset, multiline=True))
         document.add('state', state)
 
         derived = tomlkit.table()
-        derived.add('offset', per_row_table(
-            'Per row, the offset of each column: absolute - baseline, as [lightness, chroma,\n'
-            'hue (-180..180)] in OKLCH.',
-            self._oklch_offset, multiline=True))
+        derived.add('absolute', per_row_table(
+            'Per row, the color of each column (its absolute color): baseline + offset.',
+            lambda row, col: list(self.oklch(row, col)), multiline=True))
         if color_models.USE_GAMUT_MAPPING:
             derived.add('hex', per_row_table(
                 'sRGB of the absolute colors; colors outside sRGB are brought into gamut by\n'
@@ -586,8 +588,9 @@ class Palette:
     def from_dict(cls, data: dict[str, Any]) -> Self:
         """Create a palette from the parsed contents of a state file written by save().
 
-        Only [state] is read: selected_color_model, absolute and baseline. Without baseline,
-        the grid values are averages of the colors."""
+        Only [state] is read: selected_color_model, baseline and offset. The colors are
+        baseline + offset in OKLCH, with lightness kept in 0..1, chroma at least 0 and the hue
+        in 0..360. Without offsets, they are all zero (every color is its baseline)."""
         state = data['state']
 
         def per_square(table_name: str) -> dict[Square, Triplet]:
@@ -595,19 +598,28 @@ class Palette:
             rows = state[table_name]
             bad_rows = [row for row in ROW_NAMES if len(rows.get(row, [])) != NUM_COLUMNS]
             if bad_rows:
-                raise ValueError(f'State file needs {NUM_COLUMNS} colors in [state.{table_name}] '
+                raise ValueError(f'State file needs {NUM_COLUMNS} values in [state.{table_name}] '
                                  f'for row(s): {", ".join(bad_rows)}')
             return {(row, col): tuple(rows[row][col]) for row, col in all_squares()}
 
-        baseline_by_square = per_square('baseline') if 'baseline' in state else None
-        return cls(per_square('absolute'), state.get('selected_color_model', 'OKLCH'),
+        baseline_by_square = per_square('baseline')
+        if 'offset' in state:
+            offset_by_square = per_square('offset')
+        else:
+            offset_by_square = {square: (0.0, 0.0, 0.0) for square in all_squares()}
+        oklch_by_square = {}
+        for square in all_squares():
+            lightness, chroma, hue = (base + delta for base, delta in
+                                      zip(baseline_by_square[square], offset_by_square[square]))
+            oklch_by_square[square] = _rounded((min(max(lightness, 0), 1), max(chroma, 0), hue))
+        return cls(oklch_by_square, state.get('selected_color_model', 'OKLCH'),
                    baseline_by_square)
 
     def save(self, path: Path | str) -> None:
         """Write the palette to a TOML file and mark it as saved.
 
-        [state] (the selected color model, and the absolute colors and baselines in OKLCH) is
-        read back; [derived] (offsets, hex codes and out-of-gamut flags) is only written for
+        [state] (the selected color model, and the baselines and offsets in OKLCH) is read back;
+        [derived] (absolute colors, hex codes and out-of-gamut flags) is only written for
         convenience."""
         Path(path).write_text(self.to_toml())
         self._dirty = False
