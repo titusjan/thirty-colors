@@ -94,11 +94,10 @@ class ControlKind(Enum):
 
 @dataclass
 class Edit:
-    """A new value for one channel of some squares, from a slider or number box."""
+    """A new value from the slider or number box of a channel control."""
     color_model: str  # the color model in which the value is given
-    kind: ControlKind
-    squares: list[Square]
-    channel_index: int
+    control: 'ChannelControl'
+    square: Square  # the selected square when the value was given
     value: float
 
 
@@ -165,9 +164,8 @@ class Editor:
             """Queue a new value from the number box or slider; see _apply_latest_edit()."""
             if event.value is None or self._busy:  # value is None while the number box is empty
                 return
-            self._pending_edits.append(Edit(self._palette.color_model, kind,
-                                            self._edited_squares(control), channel_index,
-                                            event.value))
+            self._pending_edits.append(Edit(self._palette.color_model, control,
+                                            self._selected_square, event.value))
         slider.on_value_change(slider_moved)
         number_input.on_value_change(changed)
         return control
@@ -182,11 +180,9 @@ class Editor:
         return [self._selected_square]
 
     def _drawn_square(self, control: ChannelControl) -> Square:
-        """The square whose value a channel control shows, and whose color its bar is drawn with.
-
-        A grid slider changes a whole column or row, but its bar can show only one color per
-        step, so it uses the square in the selected row (column sliders) or column (row sliders).
-        """
+        """The square whose color a channel control's bar is drawn with (see
+        Palette.grid_gradient for the grid sliders), and whose value an absolute or offset
+        control shows."""
         selected_row, selected_col = self._selected_square
         match control.kind:
             case ControlKind.COLUMN:
@@ -206,14 +202,16 @@ class Editor:
         self._pending_edits.clear()
         if edit.color_model != self._palette.color_model:
             return  # the model was switched before the edit could be applied
-        match edit.kind:
-            case ControlKind.COLUMN | ControlKind.ROW:
-                self._palette.set_grid_channel(edit.squares, edit.channel_index, edit.value)
+        control, (row, col) = edit.control, edit.square
+        match control.kind:
+            case ControlKind.COLUMN:
+                self._palette.set_column_hue(control.col, edit.value)
+            case ControlKind.ROW:
+                self._palette.set_row_value(control.row, control.channel_index, edit.value)
             case ControlKind.ABSOLUTE:
-                self._palette.set_channel(edit.squares, edit.channel_index, edit.value)
+                self._palette.set_channel([(row, col)], control.channel_index, edit.value)
             case ControlKind.OFFSET:
-                for row, col in edit.squares:
-                    self._palette.set_offset(row, col, edit.channel_index, edit.value)
+                self._palette.set_offset(row, col, control.channel_index, edit.value)
         self._refresh(draw_gradients=False)
 
     def _visible_controls(self) -> list[ChannelControl]:
@@ -360,9 +358,10 @@ class Editor:
         palette = self._palette
         row, col = self._drawn_square(control)
         match control.kind:
-            case ControlKind.COLUMN | ControlKind.ROW:  # the baseline of the drawn square
-                if palette.has_baseline_values(row, col):
-                    return True, palette.baseline_values(row, col)[control.channel_index]
+            case ControlKind.COLUMN:
+                return True, palette.column_hue(control.col)
+            case ControlKind.ROW:
+                return True, palette.row_value(control.row, control.channel_index)
             case ControlKind.ABSOLUTE:
                 if palette.has_channel_values(row, col, palette.color_model):
                     values = palette.channel_values(row, col, palette.color_model)
@@ -373,11 +372,15 @@ class Editor:
         return False, 0.0
 
     def _can_edit(self, control: ChannelControl) -> bool:
-        """True when a control can change at least one square (see Palette.has_offset)."""
+        """True when a control can change something: a grid slider always can, the others only
+        when the selected square has values or an offset in the model (see Palette.has_offset)."""
         palette = self._palette
-        if control.kind == ControlKind.ABSOLUTE:
-            return palette.has_channel_values(*self._selected_square, palette.color_model)
-        return any(palette.has_offset(*square) for square in self._edited_squares(control))
+        match control.kind:
+            case ControlKind.ABSOLUTE:
+                return palette.has_channel_values(*self._selected_square, palette.color_model)
+            case ControlKind.OFFSET:
+                return palette.has_offset(*self._selected_square)
+        return True
 
     def _mark_beyond_range(self, control: ChannelControl, beyond_range: bool) -> None:
         """Show an offset beyond its slider range in orange, with a tooltip that says so.

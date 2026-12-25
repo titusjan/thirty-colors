@@ -1,19 +1,21 @@
 """Palette state and editing logic, independent of the user interface.
 
-Every square has two colors, both stored as OKLCH [lightness (0..1), chroma, hue (degrees)]:
-  - its color, also called the absolute color: the color of the palette;
-  - its baseline color, which the grid sliders set: per column a hue and per row two other
-    channels (for instance saturation and value in HSV).
-The offset of a square is the difference between the two, in the channels of the selected color
-model. The color is baseline + offset, clipped to the slider ranges of that model.
+Every square has a color, also called its absolute color, stored as OKLCH [lightness (0..1),
+chroma, hue (degrees)]. The grid sliders give every square a baseline: per column a hue and per
+row two other channels (for instance saturation and value in HSV). The offset of a square is
+color - baseline. The color is baseline + offset, clipped to the slider ranges of the model.
 
-Why the baseline is stored per square, in OKLCH, and not as one value per grid slider: the grid
-sliders work in the selected model, and one value in one model is not one value in another. A
-column's HSV hue, for example, gives the three squares of the column three different OKLCH hues,
-which depend on their saturation and value. Storing every color in OKLCH also means that
-switching models changes nothing that is stored: a model only changes how colors are shown and
-edited. The offsets are kept in the selected model while it is selected (see _offset_by_square)
-and computed again from the two colors when the model changes.
+The grid values and offsets are kept in the selected color model, and converted when the model
+changes. Converting a grid value to another model can't be exact: one HSV hue per column becomes
+three different Okhsl hues (one per square, as they also depend on the squares' saturation and
+value), so the conversion has to take their average (see _set_grid_from_baselines). The colors
+themselves stay exactly the same, because the offsets are computed again from them and absorb
+the differences; the grid values and offsets do change, so switching to another model and back
+doesn't bring back the same grid values.
+
+The colors stay stored in OKLCH, also while editing: a square outside sRGB has no values in most
+models (see _has_values), but its color must be kept. The state file stores everything in OKLCH:
+the colors, and the baseline and offset of every square (see to_toml).
 """
 import math
 import tomllib
@@ -156,10 +158,11 @@ class Palette:
 
     def __init__(self, oklch_by_square: dict[Square, Triplet], color_model: str = 'OKLCH',
                  baseline_by_square: dict[Square, Triplet] | None = None):
-        """Create a palette from the OKLCH colors of all squares.
+        """Create a palette from the OKLCH colors of all squares and, optionally, their OKLCH
+        baselines, from which the grid values are computed (see _set_grid_from_baselines).
 
-        With baseline_by_square None, the baselines are averages of the colors (see
-        _average_baselines), as for a state file written before baselines existed."""
+        With baseline_by_square None (a state file written before baselines existed), the grid
+        values are averages of the colors."""
         missing = [f'{row} {col + 1}' for row, col in all_squares()
                    if (row, col) not in oklch_by_square]
         if missing:
@@ -168,14 +171,18 @@ class Palette:
             raise ValueError(f'Unknown color model: {color_model}')
         self._oklch_by_square = {square: tuple(oklch_by_square[square]) for square in all_squares()}
         self._color_model = color_model
-        if baseline_by_square is None:
-            self._baseline_by_square = self._average_baselines()
-        else:
-            self._baseline_by_square = {square: tuple(baseline_by_square[square])
-                                        for square in all_squares()}
-        # The offsets in the selected model (see the module docstring), only for squares whose
-        # color and baseline both have values in that model (see has_offset). They are kept as
-        # set, so an offset whose color is clipped keeps its value until the model changes.
+        # The grid values in the selected model: the hue of each column, and the other two
+        # channels of each row. Not used in RGB, which has no grid.
+        self._column_hues = [0.0] * NUM_COLUMNS
+        self._row_values = {row: [0.0, 0.0] for row in ROW_NAMES}
+        # The baseline of each square in OKLCH, computed from the grid values whenever they
+        # change. Used for saving, for converting the grid to another model, and in RGB.
+        source = oklch_by_square if baseline_by_square is None else baseline_by_square
+        self._baseline_by_square = {square: tuple(source[square]) for square in all_squares()}
+        self._set_grid_from_baselines()
+        # The offsets in the selected model, only for squares whose color has values in that
+        # model (see has_offset). They are kept as set, so an offset whose color is clipped
+        # keeps its value until the model changes.
         self._offset_by_square: dict[Square, list[float]] = {}
         self._compute_offsets()
         self._dirty = False
@@ -183,23 +190,25 @@ class Palette:
     @classmethod
     def with_placeholder_colors(cls) -> Self:
         """A palette with neutral placeholders (evenly spaced hues, one lightness and chroma)."""
-        colors = {(row, col): (0.6, 0.1, col * 360 / NUM_COLUMNS) for row, col in all_squares()}
-        return cls(colors, baseline_by_square=colors)
+        return cls({(row, col): (0.6, 0.1, col * 360 / NUM_COLUMNS) for row, col in all_squares()})
 
-    def _average_baselines(self) -> dict[Square, Triplet]:
-        """Baselines from the colors: per column the average hue and per row the average of the
-        other two channels, in the selected model.
+    def _set_grid_from_baselines(self) -> None:
+        """Set the grid values in the selected model from the OKLCH baselines of the squares: per
+        column the average hue, and per row the average of the other two channels.
 
-        Only used for state files without baselines. Hues are averaged on the circle, without
-        greys (whose hue is not seen). Squares without values in the model are left out; a
-        column or row without any squares left gets the middle of the channel's range. In RGB,
-        which has no grid, every baseline is the square's own color."""
+        This is how grid values are converted to another model. It can't be exact: one grid
+        value in one model gives the squares of its column or row different values in another
+        model, because those also depend on the squares' other channels. For instance, one HSV
+        hue per column becomes three different Okhsl hues, so we take their average. Hues are
+        averaged on the circle. Baselines without values in the model (outside sRGB) are left
+        out; a column or row without any left gets the middle of the channel's range. In RGB,
+        which has no grid, nothing changes."""
         model_name = self._color_model
         model = COLOR_MODELS[model_name]
         if not model.has_hue:
-            return dict(self._oklch_by_square)
+            return
         values = {square: _values(oklch, model_name)
-                  for square, oklch in self._oklch_by_square.items()
+                  for square, oklch in self._baseline_by_square.items()
                   if _has_values(oklch, model_name)}
 
         def middle(channel_index: int) -> float:
@@ -207,21 +216,23 @@ class Palette:
             channel = model.channels[channel_index]
             return (channel.minimum + channel.maximum) / 2
 
-        column_hues = []
         for col in range(NUM_COLUMNS):
-            hues = [values[square][0] for square in squares_in_column(col)
-                    if square in values and self._oklch_by_square[square][1] > GREY_CHROMA]
-            column_hues.append(_average_hue(hues) if hues else middle(0))
-        row_values = {}
+            hues = [values[square][0] for square in squares_in_column(col) if square in values]
+            self._column_hues[col] = round(_average_hue(hues), 6) if hues else middle(0)
         for row in ROW_NAMES:
             row_squares = [square for square in squares_in_row(row) if square in values]
-            row_values[row] = [sum(values[square][index] for square in row_squares)
-                               / len(row_squares) if row_squares else middle(index)
-                               for index in (1, 2)]
-        return {(row, col): _rounded(_oklch_from_values(
-                    (column_hues[col], *row_values[row]), model_name,
-                    self._oklch_by_square[row, col][2]))
-                for row, col in all_squares()}
+            self._row_values[row] = [
+                round(sum(values[square][index] for square in row_squares) / len(row_squares), 6)
+                if row_squares else middle(index)
+                for index in (1, 2)]
+        self._update_baselines(all_squares())
+
+    def _update_baselines(self, squares: list[Square]) -> None:
+        """Compute the OKLCH baselines of the given squares from the grid values."""
+        for row, col in squares:
+            self._baseline_by_square[row, col] = _rounded(_oklch_from_values(
+                self.baseline_values(row, col), self._color_model,
+                self._baseline_by_square[row, col][2]))
 
     def _compute_offsets(self) -> None:
         """Compute the offsets of all squares in the selected model (see _compute_offset)."""
@@ -232,12 +243,12 @@ class Palette:
         """Compute the offset of one square in the selected model from its color and baseline;
         a square whose color or baseline has no values in the model gets none."""
         model_name = self._color_model
-        color, baseline = self._oklch_by_square[square], self._baseline_by_square[square]
-        if not (_has_values(color, model_name) and _has_values(baseline, model_name)):
+        color = self._oklch_by_square[square]
+        if not (_has_values(color, model_name) and self.has_baseline_values(*square)):
             self._offset_by_square.pop(square, None)
             return
         offset = [value - base for value, base in zip(_values(color, model_name),
-                                                      _values(baseline, model_name))]
+                                                      self.baseline_values(*square))]
         if COLOR_MODELS[model_name].has_hue:
             offset[0] = _hue_difference(offset[0], 0)
         self._offset_by_square[square] = offset
@@ -252,10 +263,12 @@ class Palette:
     def color_model(self, color_model: str) -> None:
         """Set the color model; raises ValueError for an unknown name.
 
-        The colors and baselines are stored in OKLCH, so only the offsets are computed again."""
+        The grid values are converted to the new model (see _set_grid_from_baselines) and the
+        offsets are computed again; the colors stay the same."""
         if color_model not in COLOR_MODELS:
             raise ValueError(f'Unknown color model: {color_model}')
         self._color_model = color_model
+        self._set_grid_from_baselines()
         self._compute_offsets()
 
     @property
@@ -269,7 +282,7 @@ class Palette:
         return self._oklch_by_square[row, col]
 
     def baseline_oklch(self, row: str, col: int) -> Triplet:
-        """The stored OKLCH baseline color (lightness 0..1, chroma, hue degrees) of a square."""
+        """The baseline of a square in OKLCH (lightness 0..1, chroma, hue degrees)."""
         return self._baseline_by_square[row, col]
 
     def set_oklch(self, row: str, col: int, oklch: Triplet) -> None:
@@ -316,13 +329,28 @@ class Palette:
         return _values(self.oklch(row, col), color_model)
 
     def has_baseline_values(self, row: str, col: int) -> bool:
-        """True when the square's baseline can be shown and edited in the selected model."""
+        """True when the square's baseline has values in the selected model: always, except in
+        RGB (which has no grid) for a baseline outside sRGB."""
+        if COLOR_MODELS[self._color_model].has_hue:
+            return True
         return _has_values(self.baseline_oklch(row, col), self._color_model)
 
     def baseline_values(self, row: str, col: int) -> Triplet:
-        """The channel values of a square's baseline in the selected model. Raises ValueError
-        when has_baseline_values() is False."""
+        """The channel values of a square's baseline in the selected model: its column's hue
+        and its row's other two channels (in RGB, its OKLCH baseline converted). Raises
+        ValueError when has_baseline_values() is False."""
+        if COLOR_MODELS[self._color_model].has_hue:
+            second, third = self._row_values[row]
+            return self._column_hues[col], second, third
         return _values(self.baseline_oklch(row, col), self._color_model)
+
+    def column_hue(self, col: int) -> float:
+        """The hue of a column's grid slider, in the selected model."""
+        return self._column_hues[col]
+
+    def row_value(self, row: str, channel_index: int) -> float:
+        """The value of one of a row's grid sliders (channel 1 or 2), in the selected model."""
+        return self._row_values[row][channel_index - 1]
 
     def has_offset(self, row: str, col: int) -> bool:
         """True when the square has an offset in the selected model: its color and baseline both
@@ -366,18 +394,27 @@ class Palette:
                 old_offset[channel_index] = offset_value
                 self._offset_by_square[row, col] = old_offset
 
-    def set_grid_channel(self, squares: list[Square], channel_index: int, value: float) -> None:
-        """Set one channel of the baselines of the given squares to `value`, in the selected model
-        (the grid sliders). Each square keeps its offset, so its color moves along. Squares
-        without an offset (see has_offset) are left unchanged."""
-        for row, col in squares:
-            if not self.has_offset(row, col):
-                continue
-            values = list(self.baseline_values(row, col))
-            values[channel_index] = value
-            self._baseline_by_square[row, col] = _rounded(_oklch_from_values(
-                tuple(values), self._color_model, self.baseline_oklch(row, col)[2]))
-            self._apply_offset((row, col))
+    def set_column_hue(self, col: int, hue: float) -> None:
+        """Set the hue of a column's grid slider, in the selected model. Each square of the column
+        keeps its offset, so its color moves along; squares without an offset (see has_offset)
+        keep their color."""
+        self._column_hues[col] = hue
+        self._grid_changed(squares_in_column(col))
+
+    def set_row_value(self, row: str, channel_index: int, value: float) -> None:
+        """Set one of a row's grid sliders (channel 1 or 2), in the selected model. Each square of
+        the row keeps its offset, so its color moves along; squares without an offset (see
+        has_offset) keep their color."""
+        self._row_values[row][channel_index - 1] = value
+        self._grid_changed(squares_in_row(row))
+
+    def _grid_changed(self, squares: list[Square]) -> None:
+        """Update the baselines and colors of the squares whose grid value changed."""
+        self._update_baselines(squares)
+        for square in squares:
+            if square in self._offset_by_square:
+                self._apply_offset(square)
+        self._dirty = True
 
     def set_offset(self, row: str, col: int, channel_index: int, value: float) -> None:
         """Set one channel of a square's offset, in the selected model (the offset sliders). The
@@ -436,13 +473,9 @@ class Palette:
         Why `drawn_square` (the square in the selected row for a column slider, and in the
         selected column for a row slider): a grid slider changes the baselines of a whole column
         or row, which differ in their other channels, but its bar can show only one color per
-        band. Squares without an offset are not changed by the slider, so they are left out; a
-        `drawn_square` whose baseline has no values in the model gives an all-hatched bar."""
-        if not self.has_baseline_values(*drawn_square):
-            return _all_hatched()
+        band."""
         model = COLOR_MODELS[self._color_model]
-        baselines = [list(self.baseline_values(*square))
-                     for square in edited_squares if self.has_offset(*square)]
+        baselines = [list(self.baseline_values(*square)) for square in edited_squares]
         drawn = list(self.baseline_values(*drawn_square))
         bands = []
         for step, value in enumerate(_step_values(model.channels[channel_index])):
@@ -515,7 +548,7 @@ class Palette:
             'Per row, the baseline color (set by the grid sliders) of each column, in OKLCH like\n'
             '[oklch]. The grid sliders work in the selected color model, where one value per\n'
             'slider gives each square of its column or row a different OKLCH color, so the\n'
-            'baselines are stored per square. In OKLCH, switching models changes nothing here.',
+            'baselines are stored per square. When read, the grid values are their averages.',
             lambda row, col: list(self.baseline_oklch(row, col)), multiline=True))
         document.add('offset', per_row_table(
             'Per row, the offset of each column: [oklch] - [baseline], as [lightness, chroma,\n'
@@ -579,6 +612,8 @@ class Palette:
         """Take over the colors, baselines and color model of another palette (used by Load)."""
         self._oklch_by_square = dict(other._oklch_by_square)
         self._baseline_by_square = dict(other._baseline_by_square)
+        self._column_hues = list(other._column_hues)
+        self._row_values = {row: list(values) for row, values in other._row_values.items()}
         self._color_model = other._color_model
         self._compute_offsets()
         self._dirty = False
