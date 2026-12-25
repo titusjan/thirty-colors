@@ -1,3 +1,4 @@
+import math
 import tomllib
 from pathlib import Path
 
@@ -171,19 +172,29 @@ def test_grey_keeps_hue_when_edited_in_hsl(palette):
     assert palette.oklch('Pastel', 0)[2] == 77
 
 
-def test_gradient_hatches_where_any_square_leaves_gamut(palette):
+def hatched(gradient) -> list[bool]:
+    """Per band: True where it is hatched as outside sRGB (not as clipped)."""
+    return [band.hex_code is None and not band.clipped for band in gradient]
+
+
+def test_grid_gradient_hatches_where_any_baseline_leaves_gamut(palette):
     palette.color_model = 'OKLCH'
-    row_squares = squares_in_row('Vivid')
-    own = palette.gradient(('Vivid', 0), [('Vivid', 0)], 1)
-    shared = palette.gradient(('Vivid', 0), row_squares, 1)
+    own = palette.grid_gradient(('Vivid', 0), [('Vivid', 0)], 1)
+    shared = palette.grid_gradient(('Vivid', 0), squares_in_row('Vivid'), 1)
     assert len(shared) == len(own) == 48
-    # chroma steps that fit all nine hues are a subset of those that fit the selected square
-    assert all(own_hex is not None for (_, _, shared_hex), (_, _, own_hex) in zip(shared, own)
-               if shared_hex is not None)
-    num_hatched_shared = sum(hex_code is None for *_, hex_code in shared)
-    num_hatched_own = sum(hex_code is None for *_, hex_code in own)
-    assert num_hatched_shared >= num_hatched_own
-    assert shared[0][2] is not None  # zero chroma is always in gamut
+    # chroma steps that fit all nine baselines are a subset of those that fit the drawn one
+    assert all(own_band.hex_code is not None for shared_band, own_band in zip(shared, own)
+               if shared_band.hex_code is not None)
+    assert sum(hatched(shared)) >= sum(hatched(own)) > 0
+    assert shared[0].hex_code is not None  # zero chroma is always in gamut
+
+
+def test_grid_gradient_is_drawn_from_the_baseline(palette):
+    palette.color_model = 'HSV'
+    palette.set_offset('Vivid', 0, 2, -20)
+    with_offset = palette.grid_gradient(('Vivid', 0), squares_in_row('Vivid'), 1)
+    palette.set_offset('Vivid', 0, 2, 0)
+    assert palette.grid_gradient(('Vivid', 0), squares_in_row('Vivid'), 1) == with_offset
 
 
 @pytest.mark.parametrize('color_model', [name for name, model in COLOR_MODELS.items()
@@ -193,25 +204,29 @@ def test_gradients_of_models_that_cannot_leave_srgb_are_never_hatched(palette, c
     for col in range(NUM_COLUMNS):  # the edges of the ranges, where Ok* models overshoot sRGB
         palette.set_channel_values('Vivid', col, (255.5 + col, 100, 100))
         palette.set_channel_values('Earth', col, (255.5 + col, 0, 0))
+    palette.set_grid_channel(squares_in_row('Vivid'), 1, 100)
+    palette.set_grid_channel(squares_in_row('Vivid'), 2, 100)
     gradients = []
     for row in ('Vivid', 'Earth'):
-        gradients += [palette.gradient((row, col), [(row, col)], channel_index)
-                      for col in range(NUM_COLUMNS) for channel_index in range(3)]  # absolute
-        gradients += [palette.gradient((row, 0), squares_in_row(row), channel_index)
+        for col in range(NUM_COLUMNS):
+            gradients += [palette.absolute_gradient((row, col), channel_index)
+                          for channel_index in range(3)]
+            gradients += [palette.offset_gradient((row, col), channel_index)
+                          for channel_index in range(3)]
+        gradients += [palette.grid_gradient((row, 0), squares_in_row(row), channel_index)
                       for channel_index in (1, 2)]  # row sliders
-        gradients += [palette.gradient((row, col), squares_in_column(col), 0)
+        gradients += [palette.grid_gradient((row, col), squares_in_column(col), 0)
                       for col in range(NUM_COLUMNS)]  # column (hue) sliders
-    assert all(hex_code is not None for gradient in gradients for *_, hex_code in gradient)
+    assert not any(any(hatched(gradient)) for gradient in gradients)
 
 
-def test_gradient_of_out_of_gamut_square_is_all_hatched(palette):
+def test_gradients_of_out_of_gamut_square_are_all_hatched(palette):
     palette.set_oklch('Vivid', 0, (0.5, 0.37, 150))
     palette.color_model = 'HSL'
-    assert all(hex_code is None for *_, hex_code in palette.gradient(('Vivid', 0),
-                                                                     [('Vivid', 0)], 0))
+    assert all(hatched(palette.absolute_gradient(('Vivid', 0), 0)))
+    assert all(hatched(palette.offset_gradient(('Vivid', 0), 0)))
     # the out-of-gamut square is not changed by a row slider, so it does not hatch the others
-    row_gradient = palette.gradient(('Vivid', 1), squares_in_row('Vivid'), 1)
-    assert any(hex_code is not None for *_, hex_code in row_gradient)
+    assert not any(hatched(palette.grid_gradient(('Vivid', 1), squares_in_row('Vivid'), 1)))
 
 
 def test_saved_hex_with_gamut_mapping(palette, gamut_mapping, tmp_path: Path):
@@ -315,3 +330,160 @@ def test_column_slider_sets_hue_of_greys(palette):
     palette.set_channel(squares_in_column(4), 0, 120)
     assert all(palette.channel_values(row, 4, 'HSV')[0] == pytest.approx(120, abs=1e-4)
                for row in ROW_NAMES)
+
+
+# ---------------------------------------------------------------- baselines and offsets
+def color_is_baseline_plus_offset(palette, square, abs_tolerance=1e-3) -> bool:
+    """True when the square's color equals baseline + offset (no clipping), hue modulo 360."""
+    color = palette.channel_values(*square, palette.color_model)
+    baseline, offset = palette.baseline_values(*square), palette.offset(*square)
+    expected = ((baseline[0] + offset[0]) % 360, baseline[1] + offset[1], baseline[2] + offset[2])
+    hue_error = (color[0] - expected[0] + 180) % 360 - 180
+    return abs(hue_error) < abs_tolerance and color[1:] == pytest.approx(expected[1:],
+                                                                         abs=abs_tolerance)
+
+
+@pytest.mark.parametrize('color_model', ['OKLCH', 'Okhsv', 'HSV', 'Munsell'])
+def test_every_square_is_baseline_plus_offset(palette, color_model):
+    palette.color_model = color_model
+    assert all(color_is_baseline_plus_offset(palette, square) for square in all_squares())
+
+
+def test_offset_ranges_per_model():
+    assert [channel.maximum for channel in COLOR_MODELS['OKLCH'].offset_channels()] == \
+        [60, 0.15, 30]
+    assert [channel.maximum for channel in COLOR_MODELS['HSV'].offset_channels()] == [60, 30, 30]
+    assert [channel.maximum for channel in COLOR_MODELS['Munsell'].offset_channels()] == \
+        [60, 10, 3]
+    assert [channel.name for channel in COLOR_MODELS['HSV'].offset_channels()] == \
+        ['ΔHue', 'ΔSaturation', 'ΔValue']
+
+
+def test_offset_slider_changes_only_its_square(palette):
+    palette.color_model = 'HSV'
+    before = {square: palette.oklch(*square) for square in all_squares()}
+    palette.set_offset('Vivid', 2, 1, 7)
+    assert palette.offset('Vivid', 2)[1] == 7
+    assert color_is_baseline_plus_offset(palette, ('Vivid', 2))
+    assert [square for square in all_squares()
+            if palette.oklch(*square) != before[square]] == [('Vivid', 2)]
+
+
+def test_clipped_offset_keeps_its_value_until_the_model_changes(palette):
+    palette.color_model = 'HSV'
+    palette.set_grid_channel(squares_in_row('Vivid'), 2, 16)
+    palette.set_offset('Vivid', 0, 2, -20)
+    assert palette.channel_values('Vivid', 0, 'HSV')[2] == pytest.approx(0, abs=1e-6)  # clipped
+    assert palette.offset('Vivid', 0)[2] == -20
+    palette.set_grid_channel(squares_in_row('Vivid'), 2, 50)  # the offset still counts
+    assert palette.channel_values('Vivid', 0, 'HSV')[2] == pytest.approx(30, abs=1e-3)
+    palette.set_grid_channel(squares_in_row('Vivid'), 2, 16)
+    palette.color_model = 'HSL'
+    palette.color_model = 'HSV'  # computed again from the colors
+    assert palette.offset('Vivid', 0)[2] == pytest.approx(-16, abs=1e-3)
+
+
+def test_hue_wraps_around(palette):
+    palette.color_model = 'HSV'
+    palette.set_grid_channel(squares_in_column(4), 0, 350)
+    palette.set_offset('Pastel', 4, 0, 20)
+    assert palette.channel_values('Pastel', 4, 'HSV')[0] == pytest.approx(10, abs=1e-3)
+
+
+def test_grid_slider_keeps_offsets(palette):
+    palette.color_model = 'HSV'
+    offsets = {square: palette.offset(*square) for square in squares_in_column(3)}
+    palette.set_grid_channel(squares_in_column(3), 0, 123)
+    for square in squares_in_column(3):
+        assert palette.baseline_values(*square)[0] == pytest.approx(123, abs=1e-3)
+        assert palette.offset(*square) == pytest.approx(offsets[square], abs=1e-3)
+        assert color_is_baseline_plus_offset(palette, square)
+
+
+def test_absolute_slider_changes_offset_of_its_channel_only(palette):
+    palette.color_model = 'HSV'
+    palette.set_grid_channel(squares_in_row('Earth'), 2, 16)
+    palette.set_offset('Earth', 1, 2, -20)  # clipped
+    baseline = palette.baseline_values('Earth', 1)
+    palette.set_channel([('Earth', 1)], 1, 50)
+    assert palette.baseline_values('Earth', 1) == pytest.approx(baseline, abs=1e-6)
+    assert palette.offset('Earth', 1)[1] == pytest.approx(50 - baseline[1], abs=1e-6)
+    assert palette.offset('Earth', 1)[2] == -20  # kept, though clipped
+
+
+def test_absolute_hue_can_give_offset_beyond_the_slider_range(palette):
+    palette.color_model = 'HSV'
+    baseline_hue = palette.baseline_values('Vivid', 5)[0]
+    palette.set_channel([('Vivid', 5)], 0, (baseline_hue + 90) % 360)
+    assert palette.offset('Vivid', 5)[0] == pytest.approx(90, abs=1e-6)
+
+
+def test_offset_gradient_marks_clipped_values(palette):
+    palette.color_model = 'HSV'
+    palette.set_grid_channel(squares_in_row('Vivid'), 2, 16)
+    gradient = palette.offset_gradient(('Vivid', 0), 2)  # ΔValue from -30 to 30
+    deltas = [-30 + 60 * (step + 0.5) / 48 for step in range(48)]
+    assert [band.clipped for band in gradient] == [delta < -16 for delta in deltas]
+    assert all(band.hex_code is not None for band in gradient if not band.clipped)
+    assert not any(band.clipped for band in palette.offset_gradient(('Vivid', 0), 0))  # hue
+
+
+def test_square_outside_srgb_has_no_offset_and_is_not_changed_by_grid(palette):
+    palette.set_oklch('Vivid', 0, (0.5, 0.37, 150))
+    palette.color_model = 'HSV'
+    assert not palette.has_offset('Vivid', 0)
+    with pytest.raises(ValueError):
+        palette.offset('Vivid', 0)
+    palette.set_grid_channel(squares_in_row('Vivid'), 1, 40)
+    palette.set_offset('Vivid', 0, 1, 10)
+    assert palette.oklch('Vivid', 0) == (0.5, 0.37, 150)
+
+
+def test_switching_models_changes_nothing_in_the_state_file(palette):
+    palette.color_model = 'HSV'
+    palette.set_offset('Vivid', 2, 1, 7)
+    palette.set_grid_channel(squares_in_column(5), 0, 222)
+    text = palette.to_toml()
+    for color_model in ('OKLCH', 'Munsell', 'HSL', 'HSV'):
+        palette.color_model = color_model
+    assert palette.to_toml() == text
+
+
+def test_baselines_and_offsets_are_saved_in_oklch(palette, tmp_path: Path):
+    palette.color_model = 'HSV'
+    palette.set_grid_channel(squares_in_column(5), 0, 222)
+    palette.set_offset('Vivid', 2, 1, 7)
+    path = tmp_path / 'state.toml'
+    palette.save(path)
+    data = tomllib.loads(path.read_text())
+    for row, col in all_squares():
+        assert tuple(data['baseline'][row][col]) == palette.baseline_oklch(row, col)
+        lightness, chroma, hue = palette.oklch(row, col)
+        base_lightness, base_chroma, base_hue = palette.baseline_oklch(row, col)
+        assert data['offset'][row][col] == pytest.approx(
+            [lightness - base_lightness, chroma - base_chroma,
+             (hue - base_hue + 180) % 360 - 180], abs=1e-6)
+    loaded = Palette.load(path)
+    assert all(loaded.oklch(*square) == palette.oklch(*square)
+               and loaded.baseline_oklch(*square) == palette.baseline_oklch(*square)
+               for square in all_squares())
+    assert loaded.offset('Vivid', 2)[1] == pytest.approx(7, abs=1e-3)
+
+
+def test_state_file_without_baselines_gets_averages(palette):
+    data = tomllib.loads(palette.to_toml())
+    del data['baseline']
+    data['selected_color_model'] = 'HSV'
+    loaded = Palette.from_dict(data)
+    for col in range(NUM_COLUMNS):  # one hue per column: the average of the column
+        hues = [loaded.channel_values(row, col, 'HSV')[0] for row in ROW_NAMES]
+        baseline_hues = {round(loaded.baseline_values(row, col)[0], 3) for row in ROW_NAMES}
+        assert len(baseline_hues) == 1
+        average = math.degrees(math.atan2(sum(math.sin(math.radians(hue)) for hue in hues),
+                                          sum(math.cos(math.radians(hue)) for hue in hues)))
+        assert (baseline_hues.pop() - average + 180) % 360 - 180 == pytest.approx(0, abs=1e-2)
+    for row in ROW_NAMES:  # the average saturation of the row
+        saturations = [loaded.channel_values(row, col, 'HSV')[1] for col in range(NUM_COLUMNS)]
+        assert loaded.baseline_values(row, 0)[1] == pytest.approx(
+            sum(saturations) / NUM_COLUMNS, abs=1e-3)
+    assert all(loaded.oklch(*square) == palette.oklch(*square) for square in all_squares())

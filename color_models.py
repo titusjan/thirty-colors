@@ -85,6 +85,17 @@ class ColorModel:
     # True when slider positions can give colors outside sRGB: only OKLCH and Munsell. The other
     # models are meant to cover exactly sRGB, so their colors are clipped to it (see to_rgb).
     can_leave_srgb: bool = False
+    # Half the range of each offset slider (see offset_channels): the hue and the percentage
+    # channels by default; OKLCH and Munsell give their own.
+    offset_ranges: tuple[float, float, float] = (60, 30, 30)
+
+    def offset_channels(self) -> tuple[Channel, Channel, Channel]:
+        """The channels of the offset sliders: 'Δ' + name, ranging from -offset_ranges[i] to
+        +offset_ranges[i], with the step and decimals of the channel itself."""
+        first, second, third = (Channel(f'Δ{channel.name}', -half_range, half_range, channel.step,
+                                        channel.decimals)
+                                for channel, half_range in zip(self.channels, self.offset_ranges))
+        return first, second, third
 
     def _coordinates(self, values: Triplet) -> list[float]:
         """Channel values (in UI order and units) to ColorAide coordinates of `space`."""
@@ -269,7 +280,7 @@ COLOR_MODELS: dict[str, ColorModel] = {
                                   Channel('Lightness', 0, 100, 0.5, 1)),
                         coordinate_indices=(2, 1, 0), scales=(1, 1, 100),
                         display_order=(2, 1, 0), panel_column=0, has_hue=True,
-                        can_leave_srgb=True),
+                        can_leave_srgb=True, offset_ranges=(60, 0.15, 30)),
     'Okhsl': ColorModel('okhsl', (_hue(), _percent('Saturation'), _percent('Lightness')),
                         HUE_FIRST, PERCENT, HUE_FIRST, panel_column=0, has_hue=True),
     'Okhsv': ColorModel('okhsv', (_hue(), _percent('Saturation'), _percent('Value')),
@@ -282,7 +293,7 @@ COLOR_MODELS: dict[str, ColorModel] = {
                                       Channel('Value', 0, 10, 0.05, 2)),
                           coordinate_indices=(0, 2, 1), scales=(1, 1, 1),
                           display_order=HUE_FIRST, panel_column=0, has_hue=True,
-                          can_leave_srgb=True),
+                          can_leave_srgb=True, offset_ranges=(60, 10, 3)),
     'HSL': ColorModel('hsl', (_hue(), _percent('Saturation'), _percent('Lightness')),
                       HUE_FIRST, PERCENT, HUE_FIRST, panel_column=1, has_hue=True),
     'HSV': ColorModel('hsv', (_hue(), _percent('Saturation'), _percent('Value')),

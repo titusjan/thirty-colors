@@ -26,6 +26,10 @@ PLOT_DELAY = 0.3  # seconds without changes before the plots are redrawn
 GRADIENT_DELAY = 0.3  # seconds without changes before the slider gradient bars are redrawn
 EDIT_INTERVAL = 0.05  # seconds between applying edits from the sliders and number boxes
 OUT_OF_GAMUT_PATTERN = 'repeating-linear-gradient(45deg,#bbb 0 4px,#eee 4px 8px)'
+# Laid over OUT_OF_GAMUT_PATTERN where an offset bar's color would be clipped: a darker hatch
+CLIPPED_OVERLAY = 'rgba(0,0,0,0.45)'
+# Number box classes of an offset beyond its slider range (see Editor._refresh)
+BEYOND_RANGE_PROPS = 'input-class="text-orange-8" label-color="orange-8"'
 OUT_OF_GAMUT_PLOT_COLOR = '#808080'  # colors outside sRGB are plotted gray, dotted or open
 INFO_COLUMN_WIDTH = '16rem'  # width of each of the two text columns in the info panel
 GRID_STYLE = 'grid-template-columns: 5rem repeat(9, minmax(0, 1fr)) 9rem 9rem'
@@ -47,9 +51,12 @@ shared_palette = _initial_palette()
 
 
 def css_gradient(gradient: Gradient) -> str:
-    """CSS background for a slider bar: the gradient's colors over a hatch where out of gamut."""
-    parts = [f'{hex_code or "transparent"} {100 * start:.2f}% {100 * end:.2f}%'
-             for start, end, hex_code in gradient]
+    """CSS background for a slider bar: the gradient's colors over a hatch, which shows where a
+    color is outside sRGB, and darker where it is clipped."""
+    parts = []
+    for band in gradient:
+        color = band.hex_code or (CLIPPED_OVERLAY if band.clipped else 'transparent')
+        parts.append(f'{color} {100 * band.start:.2f}% {100 * band.end:.2f}%')
     return f'background: linear-gradient(90deg,{",".join(parts)}), {OUT_OF_GAMUT_PATTERN};'
 
 
@@ -77,20 +84,22 @@ class Slider(ui.slider):
     LOOPBACK = False
 
 
+class ControlKind(Enum):
+    """What a channel control changes, and which square's color its bar shows."""
+    COLUMN = 'column'  # grid slider: the baseline hue of one column; drawn with the selected row
+    ROW = 'row'  # grid slider: a baseline channel of one row; drawn with the selected column
+    ABSOLUTE = 'absolute'  # one channel of the color of the selected square
+    OFFSET = 'offset'  # one channel of the offset of the selected square
+
+
 @dataclass
 class Edit:
     """A new value for one channel of some squares, from a slider or number box."""
     color_model: str  # the color model in which the value is given
+    kind: ControlKind
     squares: list[Square]
     channel_index: int
     value: float
-
-
-class ControlKind(Enum):
-    """Which squares a channel control changes, and which square's color its bar shows."""
-    COLUMN = 'column'  # grid slider: the hue of one column; drawn with the selected row's square
-    ROW = 'row'  # grid slider: one channel of one row; drawn with the selected column's square
-    ABSOLUTE = 'absolute'  # one channel of the selected square only
 
 
 @dataclass
@@ -128,31 +137,38 @@ class Editor:
     def _channel_control(self, label: str, kind: ControlKind, channel_index: int, row: str = '',
                          col: int = 0, width: str = 'w-full') -> ChannelControl:
         """Create a number box + slider + gamut-aware gradient bar of the given kind; `row` is
-        only used for ROW controls and `col` only for COLUMN controls."""
-        channel = COLOR_MODELS[self._palette.color_model].channels[channel_index]
+        only used for ROW controls and `col` only for COLUMN controls.
+
+        The number box and slider are not bound to each other, because a slider keeps its value
+        within its range: an offset beyond the range (see Palette.offset) would be cut back by
+        the slider and then stored. The number box of an offset therefore has no limits."""
+        model = COLOR_MODELS[self._palette.color_model]
+        is_offset = kind == ControlKind.OFFSET
+        channel = (model.offset_channels() if is_offset else model.channels)[channel_index]
+        limits = {} if is_offset else {'min': channel.minimum, 'max': channel.maximum}
         with ui.column().classes(f'gap-0 min-w-0 {width}') as container:
-            number_input = ui.number(label, min=channel.minimum, max=channel.maximum,
-                                     step=channel.step, format=f'%.{channel.decimals}f') \
-                .props('dense').classes('w-full')
+            number_input = ui.number(label, step=channel.step, format=f'%.{channel.decimals}f',
+                                     **limits).props('dense').classes('w-full')
             gradient_bar = ui.element('div').classes('w-full h-3 rounded')
             slider = Slider(min=channel.minimum, max=channel.maximum, step=channel.step,
                             value=channel.minimum) \
                 .props('dense').classes('w-full')
-        # An empty number box (a square without values in this model) leaves the slider where it
-        # was; _refresh() then hides its thumb.
-        slider.bind_value(number_input,
-                          backward=lambda value: slider.value if value is None else value)
-
         control = ChannelControl(container, number_input, slider, gradient_bar, kind,
                                  channel_index, row, col)
+
+        def slider_moved(event: events.ValueChangeEventArguments) -> None:
+            """Show a value from the slider in the number box, which queues it (see changed)."""
+            if not self._busy:
+                number_input.set_value(event.value)
 
         def changed(event: events.ValueChangeEventArguments) -> None:
             """Queue a new value from the number box or slider; see _apply_latest_edit()."""
             if event.value is None or self._busy:  # value is None while the number box is empty
                 return
-            self._pending_edits.append(Edit(self._palette.color_model,
+            self._pending_edits.append(Edit(self._palette.color_model, kind,
                                             self._edited_squares(control), channel_index,
                                             event.value))
+        slider.on_value_change(slider_moved)
         number_input.on_value_change(changed)
         return control
 
@@ -190,21 +206,36 @@ class Editor:
         self._pending_edits.clear()
         if edit.color_model != self._palette.color_model:
             return  # the model was switched before the edit could be applied
-        self._palette.set_channel(edit.squares, edit.channel_index, edit.value)
+        match edit.kind:
+            case ControlKind.COLUMN | ControlKind.ROW:
+                self._palette.set_grid_channel(edit.squares, edit.channel_index, edit.value)
+            case ControlKind.ABSOLUTE:
+                self._palette.set_channel(edit.squares, edit.channel_index, edit.value)
+            case ControlKind.OFFSET:
+                for row, col in edit.squares:
+                    self._palette.set_offset(row, col, edit.channel_index, edit.value)
         self._refresh(draw_gradients=False)
 
     def _visible_controls(self) -> list[ChannelControl]:
-        """All visible channel controls: the grid sliders (not in RGB) and the absolute ones."""
-        controls = []
-        if COLOR_MODELS[self._palette.color_model].has_hue:
-            controls += self._hue_controls + sum(self._row_controls.values(), [])
-        return controls + self._absolute_controls
+        """All visible channel controls: the absolute ones, plus the grid and offset sliders
+        (not in RGB)."""
+        if not COLOR_MODELS[self._palette.color_model].has_hue:
+            return list(self._absolute_controls)
+        return (self._hue_controls + sum(self._row_controls.values(), [])
+                + self._absolute_controls + self._offset_controls)
 
     def _draw_gradients(self) -> None:
         """Redraw the gradient bars of all visible channel controls."""
+        palette = self._palette
         for control in self._visible_controls():
-            gradient = self._palette.gradient(self._drawn_square(control),
-                                              self._edited_squares(control), control.channel_index)
+            square, index = self._drawn_square(control), control.channel_index
+            match control.kind:
+                case ControlKind.COLUMN | ControlKind.ROW:
+                    gradient = palette.grid_gradient(square, self._edited_squares(control), index)
+                case ControlKind.ABSOLUTE:
+                    gradient = palette.absolute_gradient(square, index)
+                case ControlKind.OFFSET:
+                    gradient = palette.offset_gradient(square, index)
             control.gradient_bar.style(replace=css_gradient(gradient))
         self._gradients_need_redraw = False
 
@@ -240,11 +271,7 @@ class Editor:
                 self._row_controls[row] = [
                     self._channel_control(channels[index].name, ControlKind.ROW, index, row=row)
                     for index in (1, 2)]
-        if not model.has_hue:
-            # RGB: no hue, so the column and row sliders have no meaning. They are hidden but
-            # keep their space, so the squares don't move.
-            for control in self._hue_controls + sum(self._row_controls.values(), []):
-                control.container.style('visibility: hidden')
+        grid_controls = self._hue_controls + sum(self._row_controls.values(), [])
         with ui.card().classes('w-full'):
             self._panel_title = ui.label().classes('font-bold')
             with ui.row().classes('items-start gap-6'):
@@ -261,6 +288,19 @@ class Editor:
                             self._channel_control(channels[index].name, ControlKind.ABSOLUTE,
                                                   index, width='w-40')
                             for index in range(3)]
+                    offset_label = ui.label('Offset of this square from the grid sliders') \
+                        .classes('text-sm text-gray-500')
+                    with ui.row() as offset_row:
+                        self._offset_controls = [
+                            self._channel_control(channel.name, ControlKind.OFFSET, index,
+                                                  width='w-40')
+                            for index, channel in enumerate(model.offset_channels())]
+        if not model.has_hue:
+            # RGB: no hue, so the grid and offset sliders have no meaning. They are hidden but
+            # keep their space, so the squares don't move.
+            for element in [control.container for control in grid_controls] + [offset_label,
+                                                                                 offset_row]:
+                element.style('visibility: hidden')
         self._plots: dict[tuple[str, str], ui.plotly] = {}
         with ui.grid(columns=2).classes('w-full'):
             for mode in ('dark', 'light'):
@@ -281,22 +321,26 @@ class Editor:
             outline = 'outline: 3px solid #2563eb;' if (row, col) == self._selected_square else ''
             square_element.style(replace=f'background:{hex_code or OUT_OF_GAMUT_PATTERN};{outline}')
             square_element.props(f'title="{hex_code or "outside sRGB"}"')
+        model = COLOR_MODELS[palette.color_model]
         for control in self._visible_controls():
-            drawn_square = self._drawn_square(control)
             # A square without values in this model (outside sRGB, see has_channel_values) leaves
             # the number box empty and hides the slider's thumb, and a control that can't change
             # any square is disabled.
-            has_values = palette.has_channel_values(*drawn_square, palette.color_model)
-            if has_values:
-                values = palette.channel_values(*drawn_square, palette.color_model)
-                control.number_input.set_value(round(values[control.channel_index], 3))
+            has_value, value = self._shown_value(control)
+            if has_value:
+                decimals = model.channels[control.channel_index].decimals
+                value = round(value, decimals) + 0.0  # + 0.0 turns -0.0 into 0.0
+                control.number_input.set_value(value)
+                control.slider.set_value(value)  # the slider keeps it within its range
             else:
                 control.number_input.set_value(None)
-            control.slider.classes(**{'remove' if has_values else 'add': 'no-thumb'})
-            enabled = any(palette.has_channel_values(*square, palette.color_model)
-                          for square in self._edited_squares(control))
+            control.slider.classes(**{'remove' if has_value else 'add': 'no-thumb'})
+            enabled = self._can_edit(control)
             control.number_input.set_enabled(enabled)
             control.slider.set_enabled(enabled)
+            if control.kind == ControlKind.OFFSET:
+                self._mark_beyond_range(control, has_value and not (
+                    control.slider.min <= value <= control.slider.max))
         if draw_gradients:
             self._draw_gradients()
         else:
@@ -309,6 +353,45 @@ class Editor:
         self._out_of_gamut_label.set_visibility(num_out_of_gamut > 0)
         self._busy = False
         self._plots_need_redraw, self._last_change_time = True, time.monotonic()
+
+    def _shown_value(self, control: ChannelControl) -> tuple[bool, float]:
+        """(True, value) with the value that a control shows, or (False, 0.0) when it has none:
+        for a square without values in the model (see Palette.has_channel_values)."""
+        palette = self._palette
+        row, col = self._drawn_square(control)
+        match control.kind:
+            case ControlKind.COLUMN | ControlKind.ROW:  # the baseline of the drawn square
+                if palette.has_baseline_values(row, col):
+                    return True, palette.baseline_values(row, col)[control.channel_index]
+            case ControlKind.ABSOLUTE:
+                if palette.has_channel_values(row, col, palette.color_model):
+                    values = palette.channel_values(row, col, palette.color_model)
+                    return True, values[control.channel_index]
+            case ControlKind.OFFSET:
+                if palette.has_offset(row, col):
+                    return True, palette.offset(row, col)[control.channel_index]
+        return False, 0.0
+
+    def _can_edit(self, control: ChannelControl) -> bool:
+        """True when a control can change at least one square (see Palette.has_offset)."""
+        palette = self._palette
+        if control.kind == ControlKind.ABSOLUTE:
+            return palette.has_channel_values(*self._selected_square, palette.color_model)
+        return any(palette.has_offset(*square) for square in self._edited_squares(control))
+
+    def _mark_beyond_range(self, control: ChannelControl, beyond_range: bool) -> None:
+        """Show an offset beyond its slider range in orange, with a tooltip that says so.
+
+        Such an offset comes from the absolute sliders; the slider's thumb then stays at the
+        end of its range."""
+        name = control.number_input.props['label']
+        half_range = f'±{control.slider.max:g}'
+        if beyond_range:
+            control.number_input.props(
+                f'{BEYOND_RANGE_PROPS} title="{name}: beyond the slider range of {half_range}"')
+        else:
+            control.number_input.props(remove='input-class label-color')
+            control.number_input.props(f'title="{name}: slider range {half_range}"')
 
     def _update_panel(self) -> None:
         """Fill the info panel of the selected square."""
