@@ -534,3 +534,24 @@ def test_reset_offsets(palette):
     assert all(palette.offset(*square) == (0, 0, 0) for square in all_squares()
                if palette.has_offset(*square))
     assert palette.has_offset('Vivid', 0) and palette.dirty
+
+
+def test_plot_rows_are_saved_and_loaded(palette, tmp_path: Path):
+    assert palette.plot_rows('dark') == ['Pastel', 'Vivid']
+    palette.set_plot_rows('dark', ['Pastel'])
+    palette.set_plot_rows('light', ['Earth', 'Pastel'])  # kept in the order of the rows
+    assert palette.dirty and palette.plot_rows('light') == ['Pastel', 'Earth']
+    path = tmp_path / 'state.toml'
+    palette.save(path)
+    assert tomllib.loads(path.read_text())['state']['dark_mode_rows'] == ['Pastel']
+    loaded = Palette.load(path)
+    assert loaded.plot_rows('dark') == ['Pastel'] and not loaded.dirty
+    assert loaded.plot_rows('light') == ['Pastel', 'Earth']
+    with pytest.raises(ValueError):
+        palette.set_plot_rows('dark', ['Neutral'])
+
+
+def test_plot_rows_default_when_missing_from_file(palette):
+    data = tomllib.loads(palette.to_toml())
+    del data['state']['dark_mode_rows']
+    assert Palette.from_dict(data).plot_rows('dark') == ['Pastel', 'Vivid']

@@ -302,8 +302,15 @@ class Editor:
                                                                                  offset_row]:
                 element.style('visibility: hidden')
         self._plots: dict[tuple[str, str], ui.plotly] = {}
+        self._plot_checkboxes: dict[tuple[str, str], ui.checkbox] = {}
         with ui.grid(columns=2).classes('w-full'):
             for mode in ('dark', 'light'):
+                with ui.row().classes('col-span-2 items-center gap-2'):
+                    ui.label(f'Rows in the {mode} mode plots:').classes('text-sm')
+                    for row in ROW_NAMES:
+                        self._plot_checkboxes[mode, row] = ui.checkbox(
+                            row, value=row in palette.plot_rows(mode),
+                            on_change=lambda mode=mode: self._plot_rows_changed(mode))
                 for kind in ('line', 'scatter'):
                     self._plots[mode, kind] = ui.plotly(go.Figure()).classes('w-full h-80')
         self._refresh()
@@ -447,9 +454,9 @@ class Editor:
         """Line and scatter examples. Traces are shuffled (fixed seed) and overlap, so every color
         ends up next to many others, not only its neighbors in the palette."""
         x_values = [index / 10 for index in range(101)]
-        plot_modes = (('dark', ['Pastel', 'Vivid'], '#000000', '#ffffff'),
-                      ('light', ['Earth', 'Vivid'], '#ffffff', '#000000'))
-        for mode, rows, background, foreground in plot_modes:
+        plot_modes = (('dark', '#000000', '#ffffff'), ('light', '#ffffff', '#000000'))
+        for mode, background, foreground in plot_modes:
+            rows = self._palette.plot_rows(mode)
             rng = random.Random(1)  # same seed every redraw, so the plots don't jump around
             traces = [(f'{row} {col + 1}', self._plot_color(row, col))
                       for row in rows for col in range(NUM_COLUMNS)]
@@ -482,7 +489,7 @@ class Editor:
                                          marker=dict(
                                              color=hex_code or OUT_OF_GAMUT_PLOT_COLOR, size=8,
                                              symbol='circle' if hex_code else 'circle-open')))
-            title = f'{mode.capitalize()} mode: {" + ".join(rows)}'
+            title = f'{mode.capitalize()} mode: {" + ".join(rows) or "no rows"}'
             self._plots[mode, 'line'].update_figure(
                 go.Figure(lines, layout=dict(layout, title=title)))
             self._plots[mode, 'scatter'].update_figure(
@@ -506,6 +513,13 @@ class Editor:
         """Switch the color model used for editing and rebuild the UI."""
         self._palette.color_model = event.value
         self._build.refresh()
+
+    def _plot_rows_changed(self, mode: str) -> None:
+        """Store the rows checked for a mode's plots, and redraw the plots right away."""
+        self._palette.set_plot_rows(mode, [row for row in ROW_NAMES
+                                           if self._plot_checkboxes[mode, row].value])
+        self._unsaved_label.set_visibility(self._palette.dirty)
+        self._plots_need_redraw, self._last_change_time = True, 0.0
 
     def _ask_reset_offsets(self) -> None:
         """Ask for confirmation, then set the offsets of all squares to zero."""

@@ -35,6 +35,8 @@ NUM_COLUMNS = 9
 # A color with an OKLCH chroma up to this is treated as a grey: it keeps the hue it had (see
 # _oklch_from_values), because the other color models give greys no hue.
 GREY_CHROMA = 1e-4
+# The rows shown in the example plots of each mode, until the user chooses others
+DEFAULT_PLOT_ROWS = {'dark': ['Pastel', 'Vivid'], 'light': ['Vivid', 'Earth']}
 NUM_GRADIENT_STEPS = 48  # number of flat color bands in a slider's gradient bar
 
 type Square = tuple[str, int]  # (row name, column index 0..NUM_COLUMNS-1)
@@ -186,6 +188,8 @@ class Palette:
         # keeps its value until the model changes.
         self._offset_by_square: dict[Square, list[float]] = {}
         self._compute_offsets()
+        # The rows shown in the example plots, per mode ('dark' and 'light'), in ROW_NAMES order
+        self._plot_rows = {mode: list(rows) for mode, rows in DEFAULT_PLOT_ROWS.items()}
         self._dirty = False
 
     @classmethod
@@ -271,6 +275,21 @@ class Palette:
         self._color_model = color_model
         self._set_grid_from_baselines()
         self._compute_offsets()
+
+    def plot_rows(self, mode: str) -> list[str]:
+        """The rows shown in the example plots of a mode ('dark' or 'light')."""
+        return list(self._plot_rows[mode])
+
+    def set_plot_rows(self, mode: str, rows: list[str]) -> None:
+        """Choose the rows shown in the example plots of a mode ('dark' or 'light'); raises
+        ValueError for an unknown mode or row name."""
+        if mode not in self._plot_rows:
+            raise ValueError(f'Unknown plot mode: {mode}')
+        unknown = [row for row in rows if row not in ROW_NAMES]
+        if unknown:
+            raise ValueError(f'Unknown row(s): {", ".join(unknown)}')
+        self._plot_rows[mode] = [row for row in ROW_NAMES if row in rows]
+        self._dirty = True
 
     @property
     def dirty(self) -> bool:
@@ -555,6 +574,9 @@ class Palette:
         state = tomlkit.table()
         state.add('selected_color_model', self._color_model)
         state['selected_color_model'].comment(', '.join(COLOR_MODELS))
+        for mode in DEFAULT_PLOT_ROWS:
+            state.add(f'{mode}_mode_rows', self._plot_rows[mode])
+            state[f'{mode}_mode_rows'].comment(f'rows in the {mode} mode plots')
         state.add('baseline', per_row_table(
             'Per row, the baseline of each column: the grid sliders, not part of the palette.\n'
             'The grid sliders work in the selected color model, where one value per slider\n'
@@ -597,7 +619,8 @@ class Palette:
     def from_dict(cls, data: dict[str, Any]) -> Self:
         """Create a palette from the parsed contents of a state file written by save().
 
-        Only [state] is read: selected_color_model, baseline and offset. The colors are
+        Only [state] is read: selected_color_model, the rows of the example plots (default
+        DEFAULT_PLOT_ROWS), baseline and offset. The colors are
         baseline + offset in OKLCH, with lightness kept in 0..1, chroma at least 0 and the hue
         in 0..360. Without offsets, they are all zero (every color is its baseline)."""
         state = data['state']
@@ -621,15 +644,19 @@ class Palette:
             lightness, chroma, hue = (base + delta for base, delta in
                                       zip(baseline_by_square[square], offset_by_square[square]))
             oklch_by_square[square] = _rounded((min(max(lightness, 0), 1), max(chroma, 0), hue))
-        return cls(oklch_by_square, state.get('selected_color_model', 'OKLCH'),
-                   baseline_by_square)
+        palette = cls(oklch_by_square, state.get('selected_color_model', 'OKLCH'),
+                      baseline_by_square)
+        for mode in DEFAULT_PLOT_ROWS:
+            palette.set_plot_rows(mode, state.get(f'{mode}_mode_rows', DEFAULT_PLOT_ROWS[mode]))
+        palette._dirty = False  # set_plot_rows marks the palette as changed
+        return palette
 
     def save(self, path: Path | str) -> None:
         """Write the palette to a TOML file and mark it as saved.
 
-        [state] (the selected color model, and the baselines and offsets in OKLCH) is read back;
-        [derived] (absolute colors, hex codes and out-of-gamut flags) is only written for
-        convenience."""
+        [state] (the selected color model, the rows of the example plots, and the baselines and
+        offsets in OKLCH) is read back; [derived] (absolute colors, hex codes and out-of-gamut
+        flags) is only written for convenience."""
         Path(path).write_text(self.to_toml())
         self._dirty = False
 
@@ -639,11 +666,13 @@ class Palette:
         return cls.from_dict(tomllib.loads(Path(path).read_text()))
 
     def replace_with(self, other: 'Palette') -> None:
-        """Take over the colors, baselines and color model of another palette (used by Load)."""
+        """Take over the colors, baselines, color model and plot rows of another palette (used by
+        Load)."""
         self._oklch_by_square = dict(other._oklch_by_square)
         self._baseline_by_square = dict(other._baseline_by_square)
         self._column_hues = list(other._column_hues)
         self._row_values = {row: list(values) for row, values in other._row_values.items()}
         self._color_model = other._color_model
+        self._plot_rows = {mode: list(rows) for mode, rows in other._plot_rows.items()}
         self._compute_offsets()
         self._dirty = False
