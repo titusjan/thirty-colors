@@ -354,10 +354,10 @@ def test_every_square_is_baseline_plus_offset(palette, color_model):
 
 def test_offset_ranges_per_model():
     assert [channel.maximum for channel in COLOR_MODELS['OKLCH'].offset_channels()] == \
-        [60, 0.15, 30]
-    assert [channel.maximum for channel in COLOR_MODELS['HSV'].offset_channels()] == [60, 30, 30]
+        [30, 0.15, 30]
+    assert [channel.maximum for channel in COLOR_MODELS['HSV'].offset_channels()] == [30, 30, 30]
     assert [channel.maximum for channel in COLOR_MODELS['Munsell'].offset_channels()] == \
-        [60, 10, 3]
+        [30, 10, 3]
     assert [channel.name for channel in COLOR_MODELS['HSV'].offset_channels()] == \
         ['ΔHue', 'ΔSaturation', 'ΔValue']
 

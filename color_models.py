@@ -87,7 +87,7 @@ class ColorModel:
     can_leave_srgb: bool = False
     # Half the range of each offset slider (see offset_channels): the hue and the percentage
     # channels by default; OKLCH and Munsell give their own.
-    offset_ranges: tuple[float, float, float] = (60, 30, 30)
+    offset_ranges: tuple[float, float, float] = (30, 30, 30)
 
     def offset_channels(self) -> tuple[Channel, Channel, Channel]:
         """The channels of the offset sliders: 'Δ' + name, ranging from -offset_ranges[i] to
@@ -280,7 +280,7 @@ COLOR_MODELS: dict[str, ColorModel] = {
                                   Channel('Lightness', 0, 100, 0.5, 1)),
                         coordinate_indices=(2, 1, 0), scales=(1, 1, 100),
                         display_order=(2, 1, 0), panel_column=0, has_hue=True,
-                        can_leave_srgb=True, offset_ranges=(60, 0.15, 30)),
+                        can_leave_srgb=True, offset_ranges=(30, 0.15, 30)),
     'Okhsl': ColorModel('okhsl', (_hue(), _percent('Saturation'), _percent('Lightness')),
                         HUE_FIRST, PERCENT, HUE_FIRST, panel_column=0, has_hue=True),
     'Okhsv': ColorModel('okhsv', (_hue(), _percent('Saturation'), _percent('Value')),
@@ -293,7 +293,7 @@ COLOR_MODELS: dict[str, ColorModel] = {
                                       Channel('Value', 0, 10, 0.05, 2)),
                           coordinate_indices=(0, 2, 1), scales=(1, 1, 1),
                           display_order=HUE_FIRST, panel_column=0, has_hue=True,
-                          can_leave_srgb=True, offset_ranges=(60, 10, 3)),
+                          can_leave_srgb=True, offset_ranges=(30, 10, 3)),
     'HSL': ColorModel('hsl', (_hue(), _percent('Saturation'), _percent('Lightness')),
                       HUE_FIRST, PERCENT, HUE_FIRST, panel_column=1, has_hue=True),
     'HSV': ColorModel('hsv', (_hue(), _percent('Saturation'), _percent('Value')),
