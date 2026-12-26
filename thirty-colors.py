@@ -5,6 +5,7 @@ Palette logic lives in palette.py, color math in color_models.py.
 Install:  uv sync
 Run:      uv run thirty-colors.py   (opens http://localhost:8080)
 """
+import html
 import math
 import random
 import time
@@ -28,6 +29,7 @@ EDIT_INTERVAL = 0.05  # seconds between applying edits from the sliders and numb
 OUT_OF_GAMUT_PATTERN = 'repeating-linear-gradient(45deg,#bbb 0 4px,#eee 4px 8px)'
 # Laid over OUT_OF_GAMUT_PATTERN where an offset bar's color would be clipped: a darker hatch
 CLIPPED_OVERLAY = 'rgba(0,0,0,0.45)'
+NAME_LIGHTNESS = 0.7  # names in the squares are black above this OKLCH lightness, else white
 # Number box classes of an offset beyond its slider range (see Editor._refresh)
 BEYOND_RANGE_PROPS = 'input-class="text-orange-8" label-color="orange-8"'
 OUT_OF_GAMUT_PLOT_COLOR = '#808080'  # colors outside sRGB are plotted gray, dotted or open
@@ -251,8 +253,11 @@ class Editor:
             self._unsaved_label = ui.label('● Unsaved changes').classes('text-sm text-orange-600')
             self._out_of_gamut_label = ui.label().classes('text-sm text-orange-600')
             ui.space()
+            ui.checkbox('Show names', value=palette.show_names,
+                        on_change=self._show_names_changed)
             ui.button('Reset offsets', on_click=self._ask_reset_offsets).props('outline')
         self._square_elements: dict[Square, ui.element] = {}
+        self._name_labels: dict[Square, ui.label] = {}
         self._hue_controls: list[ChannelControl] = []
         self._row_controls: dict[str, list[ChannelControl]] = {}
         with ui.element('div').classes('grid gap-2 items-end w-full').style(GRID_STYLE):
@@ -265,15 +270,21 @@ class Editor:
             for row in ROW_NAMES:
                 ui.label(row).classes('font-bold self-center')
                 for col in range(NUM_COLUMNS):
-                    square_element = ui.element('div').classes('w-full h-16 rounded cursor-pointer')
+                    square_element = ui.element('div').classes(
+                        'w-full h-16 rounded cursor-pointer flex items-center justify-center')
                     square_element.on('click', lambda row=row, col=col: self._select(row, col))
                     self._square_elements[row, col] = square_element
+                    with square_element:
+                        # at most two lines (names are one or two words), cut off with '…'
+                        self._name_labels[row, col] = ui.label().classes(
+                            'text-xs text-center leading-tight px-1 line-clamp-2 break-words')
                 self._row_controls[row] = [
                     self._channel_control(channels[index].name, ControlKind.ROW, index, row=row)
                     for index in (1, 2)]
         grid_controls = self._hue_controls + sum(self._row_controls.values(), [])
         with ui.card().classes('w-full'):
-            self._panel_title = ui.label().classes('font-bold')
+            self._name_input = ui.input('Name', on_change=self._name_changed) \
+                .props('dense').classes('w-64 font-bold')
             with ui.row().classes('items-start gap-6'):
                 self._swatch = ui.element('div').classes('w-24 h-24 rounded')
                 # Fixed widths, so the sliders next to it never move.
@@ -327,7 +338,7 @@ class Editor:
             hex_code = palette.hex(row, col)
             outline = 'outline: 3px solid #2563eb;' if (row, col) == self._selected_square else ''
             square_element.style(replace=f'background:{hex_code or OUT_OF_GAMUT_PATTERN};{outline}')
-            square_element.props(f'title="{hex_code or "outside sRGB"}"')
+            self._update_name_label(row, col)
         model = COLOR_MODELS[palette.color_model]
         for control in self._visible_controls():
             # A square without values in this model (outside sRGB, see has_channel_values) leaves
@@ -410,7 +421,7 @@ class Editor:
         palette = self._palette
         row, col = self._selected_square
         hex_code = palette.hex(row, col)
-        self._panel_title.set_text(f'Selected: {row}, column {col + 1}')
+        self._name_input.set_value(palette.name(row, col))  # _busy: doesn't call _name_changed
         self._swatch.style(replace=f'background:{hex_code or OUT_OF_GAMUT_PATTERN}')
         # only used for colors outside sRGB, behind every value that is not the exact color
         note = ' (chroma reduced)' if color_models.USE_GAMUT_MAPPING else ''
@@ -513,6 +524,34 @@ class Editor:
         """Switch the color model used for editing and rebuild the UI."""
         self._palette.color_model = event.value
         self._build.refresh()
+
+    def _update_name_label(self, row: str, col: int) -> None:
+        """Write a square's name in it, in black or white depending on its lightness, and in its
+        tooltip with the hex code."""
+        hex_code = self._palette.hex(row, col)
+        self._square_elements[row, col].props(f'title="{html.escape(self._palette.name(row, col))}'
+                                              f': {hex_code or "outside sRGB"}"')
+        label = self._name_labels[row, col]
+        label.set_text(self._palette.name(row, col))
+        lightness = self._palette.oklch(row, col)[0]
+        label.style(replace=f'color: {"#000000" if lightness > NAME_LIGHTNESS else "#ffffff"}')
+        label.set_visibility(self._palette.show_names)
+
+    def _name_changed(self, event: events.ValueChangeEventArguments) -> None:
+        """Rename the selected square while the user types its name."""
+        if self._busy:
+            return
+        row, col = self._selected_square
+        self._palette.set_name(row, col, event.value or '')
+        self._update_name_label(row, col)
+        self._unsaved_label.set_visibility(self._palette.dirty)
+
+    def _show_names_changed(self, event: events.ValueChangeEventArguments) -> None:
+        """Show or hide the names in the squares of the grid."""
+        self._palette.show_names = event.value
+        for name_label in self._name_labels.values():
+            name_label.set_visibility(event.value)
+        self._unsaved_label.set_visibility(self._palette.dirty)
 
     def _plot_rows_changed(self, mode: str) -> None:
         """Store the rows checked for a mode's plots, and redraw the plots right away."""

@@ -55,11 +55,15 @@ Don't commit unless Pepijn asks for it. Never push.
   the values stop changing. This keeps dragging smooth.
 - Text next to the sliders has a fixed width, so the sliders never move.
 - Avoid `ui.notify` for warnings. Tell Pepijn if you do use it for one.
+- Every color has a name, edited in the info panel in place of a title. It starts as, for example,
+  "Vivid, column 1". The names are written in the squares (at most two lines) unless "Show names"
+  is unchecked.
 
 ### State file
 
-- `[state]` in `state.toml` is read back when loading: the color model, the rows in the plots, and
-  the baselines and offsets in OKLCH.
+- `[state]` in `state.toml` is read back when loading: the color model, the rows in the plots, the
+  names and whether they are shown, and the baselines and offsets in OKLCH. Missing names get the
+  default ones.
 - `[derived]` is only written, never read: the absolute colors, hex codes and out-of-gamut flags.
 - Older layouts of the file are not supported.
 

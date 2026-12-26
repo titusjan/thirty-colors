@@ -37,6 +37,11 @@ NUM_COLUMNS = 9
 GREY_CHROMA = 1e-4
 # The rows shown in the example plots of each mode, until the user chooses others
 DEFAULT_PLOT_ROWS = {'dark': ['Pastel', 'Vivid'], 'light': ['Vivid', 'Earth']}
+
+
+def default_name(row: str, col: int) -> str:
+    """The name of a square until the user gives it one, such as 'Vivid, column 1'."""
+    return f'{row}, column {col + 1}'
 NUM_GRADIENT_STEPS = 48  # number of flat color bands in a slider's gradient bar
 
 type Square = tuple[str, int]  # (row name, column index 0..NUM_COLUMNS-1)
@@ -190,6 +195,8 @@ class Palette:
         self._compute_offsets()
         # The rows shown in the example plots, per mode ('dark' and 'light'), in ROW_NAMES order
         self._plot_rows = {mode: list(rows) for mode, rows in DEFAULT_PLOT_ROWS.items()}
+        self._name_by_square = {(row, col): default_name(row, col) for row, col in all_squares()}
+        self._show_names = True  # whether the names are written in the squares of the grid
         self._dirty = False
 
     @classmethod
@@ -290,6 +297,28 @@ class Palette:
             raise ValueError(f'Unknown row(s): {", ".join(unknown)}')
         self._plot_rows[mode] = [row for row in ROW_NAMES if row in rows]
         self._dirty = True
+
+    def name(self, row: str, col: int) -> str:
+        """The name of a square's color."""
+        return self._name_by_square[row, col]
+
+    def set_name(self, row: str, col: int, name: str) -> None:
+        """Rename a square's color; an empty name is allowed."""
+        if name != self._name_by_square[row, col]:
+            self._name_by_square[row, col] = name
+            self._dirty = True
+
+    @property
+    def show_names(self) -> bool:
+        """Whether the names are written in the squares of the grid."""
+        return self._show_names
+
+    @show_names.setter
+    def show_names(self, show_names: bool) -> None:
+        """Show or hide the names in the squares of the grid."""
+        if show_names != self._show_names:
+            self._show_names = show_names
+            self._dirty = True
 
     @property
     def dirty(self) -> bool:
@@ -577,6 +606,10 @@ class Palette:
         for mode in DEFAULT_PLOT_ROWS:
             state.add(f'{mode}_mode_rows', self._plot_rows[mode])
             state[f'{mode}_mode_rows'].comment(f'rows in the {mode} mode plots')
+        show_names = tomlkit.item(self._show_names)  # state[...] would give a plain bool
+        state.add('show_names', show_names.comment('names written in the squares of the grid'))
+        state.add('names', per_row_table('Per row, the name of each column\'s color.',
+                                         self.name, multiline=True))
         state.add('baseline', per_row_table(
             'Per row, the baseline of each column: the grid sliders, not part of the palette.\n'
             'The grid sliders work in the selected color model, where one value per slider\n'
@@ -620,7 +653,8 @@ class Palette:
         """Create a palette from the parsed contents of a state file written by save().
 
         Only [state] is read: selected_color_model, the rows of the example plots (default
-        DEFAULT_PLOT_ROWS), baseline and offset. The colors are
+        DEFAULT_PLOT_ROWS), show_names (default true), the names (default from default_name()),
+        baseline and offset. The colors are
         baseline + offset in OKLCH, with lightness kept in 0..1, chroma at least 0 and the hue
         in 0..360. Without offsets, they are all zero (every color is its baseline)."""
         state = data['state']
@@ -648,15 +682,21 @@ class Palette:
                       baseline_by_square)
         for mode in DEFAULT_PLOT_ROWS:
             palette.set_plot_rows(mode, state.get(f'{mode}_mode_rows', DEFAULT_PLOT_ROWS[mode]))
-        palette._dirty = False  # set_plot_rows marks the palette as changed
+        palette.show_names = state.get('show_names', True)
+        names = state.get('names', {})
+        for row, col in all_squares():
+            row_names = names.get(row, [])
+            if col < len(row_names):
+                palette.set_name(row, col, row_names[col])
+        palette._dirty = False  # the setters above mark the palette as changed
         return palette
 
     def save(self, path: Path | str) -> None:
         """Write the palette to a TOML file and mark it as saved.
 
-        [state] (the selected color model, the rows of the example plots, and the baselines and
-        offsets in OKLCH) is read back; [derived] (absolute colors, hex codes and out-of-gamut
-        flags) is only written for convenience."""
+        [state] (the selected color model, the rows of the example plots, the names and whether
+        they are shown, and the baselines and offsets in OKLCH) is read back; [derived] (absolute
+        colors, hex codes and out-of-gamut flags) is only written for convenience."""
         Path(path).write_text(self.to_toml())
         self._dirty = False
 
@@ -666,13 +706,15 @@ class Palette:
         return cls.from_dict(tomllib.loads(Path(path).read_text()))
 
     def replace_with(self, other: 'Palette') -> None:
-        """Take over the colors, baselines, color model and plot rows of another palette (used by
-        Load)."""
+        """Take over the colors, baselines, color model, plot rows and names of another palette
+        (used by Load)."""
         self._oklch_by_square = dict(other._oklch_by_square)
         self._baseline_by_square = dict(other._baseline_by_square)
         self._column_hues = list(other._column_hues)
         self._row_values = {row: list(values) for row, values in other._row_values.items()}
         self._color_model = other._color_model
         self._plot_rows = {mode: list(rows) for mode, rows in other._plot_rows.items()}
+        self._name_by_square = dict(other._name_by_square)
+        self._show_names = other._show_names
         self._compute_offsets()
         self._dirty = False
