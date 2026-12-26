@@ -135,3 +135,9 @@ def test_models_that_cannot_leave_srgb_stay_inside_at_the_edges(name):
         for second, third in ((100, 100), (100, 50), (0, 0), (100, 0), (0, 100)):
             assert model.to_rgb(hue, second, third) is not None
             assert oklch_to_rgb(*model.to_oklch(hue, second, third)) is not None
+
+
+def test_value_lines():
+    assert COLOR_MODELS['HWB'].value_lines((10, 2, 20)) == ['H 10.0', 'W 2.0', 'B 20.0']
+    assert COLOR_MODELS['Munsell'].value_lines((18, 14, 4)) == ['H 5R', 'V 4', 'C 14']
+    assert COLOR_MODELS['Munsell'].value_lines((18, 0, 4)) == ['H N', 'V 4']

@@ -248,12 +248,23 @@ class ColorModel:
             # precision per part of the notation: hue within its family, value, chroma
             return Color('munsell', self._coordinates(values)).to_string(
                 notation=True, precision=[1, 2, 1], rounding='decimal')
-        parts = []
+        return ', '.join(self.value_lines(values))
+
+    def value_lines(self, values: Triplet) -> list[str]:
+        """Channel values as one line per channel, e.g. ['H 40.0', 'S 80.0', 'L 50.0'].
+
+        Munsell gives hue, value and chroma from its notation, e.g. ['H 2.8Y', 'V 6.95',
+        'C 2.3'], or only hue and value for a neutral color."""
+        if self.space == 'munsell':
+            hue, value_and_chroma = self.format_values(values).split(' ', 1)
+            return [f'{letter} {part}'  # a neutral color, e.g. 'N 4/', has no chroma
+                    for letter, part in zip('HVC', [hue] + value_and_chroma.split('/')) if part]
+        lines = []
         for index in self.display_order:
             channel = self.channels[index]
             value = round(values[index], channel.decimals) + 0.0  # + 0.0 turns -0.0 into 0.0
-            parts.append(f'{channel.name[0]} {value:.{channel.decimals}f}')
-        return ', '.join(parts)
+            lines.append(f'{channel.name[0]} {value:.{channel.decimals}f}')
+        return lines
 
 
 def _hue_difference(hue: float, other_hue: float) -> float:
