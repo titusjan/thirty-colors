@@ -60,12 +60,16 @@ Don't commit unless Pepijn asks for it. Never push.
   the selected model (one line per channel) at the right, unless "Show names" is unchecked.
 - Column 1 is repeated after column 9 (dashed border), because hue is circular: this puts column 9
   next to column 1. Clicking the copy selects column 1.
+- "Show distances" writes the distance between neighboring squares (left/right, column 9 to the
+  copy of column 1, and between rows) in the gaps of the grid, which then get wider. The distance
+  is ΔE OK (Euclidean in OKLab), shown × 100 with one decimal. Pepijn chose ΔE OK over CAM16-LCD
+  because the app already works with OKLab-based models.
 
 ### State file
 
 - `[state]` in `state.toml` is read back when loading: the color model, the rows in the plots, the
-  names and whether they are shown, and the baselines and offsets in OKLCH. Missing names get the
-  default ones.
+  names, whether names and distances are shown, and the baselines and offsets in OKLCH. Missing
+  names get the default ones.
 - `[derived]` is only written, never read: the absolute colors, hex codes and out-of-gamut flags.
 - Older layouts of the file are not supported.
 

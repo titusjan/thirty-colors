@@ -330,6 +330,12 @@ def oklch_to_rgb(lightness: float, chroma: float, hue: float) -> RGB | None:
     return COLOR_MODELS['OKLCH'].to_rgb(hue, chroma, lightness * 100)
 
 
+def delta_e_ok(oklch: Triplet, other_oklch: Triplet) -> float:
+    """ΔE OK: the Euclidean distance in OKLab between two OKLCH colors (lightness 0..1, chroma,
+    hue degrees)."""
+    return Color('oklch', list(oklch)).delta_e(Color('oklch', list(other_oklch)), method='ok')
+
+
 def to_hex(rgb: RGB) -> str:
     """sRGB (0..1) to a '#rrggbb' string."""
     return '#%02x%02x%02x' % tuple(round(min(max(x, 0), 1) * 255) for x in rgb)

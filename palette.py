@@ -28,7 +28,8 @@ import tomlkit
 import tomlkit.items
 
 import color_models
-from color_models import COLOR_MODELS, RGB, Channel, Triplet, gamut_map_oklch, oklch_to_rgb, to_hex
+from color_models import (COLOR_MODELS, RGB, Channel, Triplet, delta_e_ok, gamut_map_oklch,
+                          oklch_to_rgb, to_hex)
 
 ROW_NAMES = ('Pastel', 'Vivid', 'Earth')
 NUM_COLUMNS = 9
@@ -197,6 +198,7 @@ class Palette:
         self._plot_rows = {mode: list(rows) for mode, rows in DEFAULT_PLOT_ROWS.items()}
         self._name_by_square = {(row, col): default_name(row, col) for row, col in all_squares()}
         self._show_names = True  # whether the names are written in the squares of the grid
+        self._show_distances = False  # whether the distances between neighbors are shown
         self._dirty = False
 
     @classmethod
@@ -319,6 +321,23 @@ class Palette:
         if show_names != self._show_names:
             self._show_names = show_names
             self._dirty = True
+
+    @property
+    def show_distances(self) -> bool:
+        """Whether the distances between neighboring squares are shown in the grid."""
+        return self._show_distances
+
+    @show_distances.setter
+    def show_distances(self, show_distances: bool) -> None:
+        """Show or hide the distances between neighboring squares in the grid."""
+        if show_distances != self._show_distances:
+            self._show_distances = show_distances
+            self._dirty = True
+
+    def distance(self, square: Square, other_square: Square) -> float:
+        """The perceived difference between the colors of two squares, as ΔE OK (the Euclidean
+        distance in OKLab, where 1 is the distance from black to white)."""
+        return delta_e_ok(self._oklch_by_square[square], self._oklch_by_square[other_square])
 
     @property
     def dirty(self) -> bool:
@@ -608,6 +627,9 @@ class Palette:
             state[f'{mode}_mode_rows'].comment(f'rows in the {mode} mode plots')
         show_names = tomlkit.item(self._show_names)  # state[...] would give a plain bool
         state.add('show_names', show_names.comment('names written in the squares of the grid'))
+        show_distances = tomlkit.item(self._show_distances)
+        state.add('show_distances',
+                  show_distances.comment('distances between neighbors in the grid'))
         state.add('names', per_row_table('Per row, the name of each column\'s color.',
                                          self.name, multiline=True))
         state.add('baseline', per_row_table(
@@ -653,8 +675,8 @@ class Palette:
         """Create a palette from the parsed contents of a state file written by save().
 
         Only [state] is read: selected_color_model, the rows of the example plots (default
-        DEFAULT_PLOT_ROWS), show_names (default true), the names (default from default_name()),
-        baseline and offset. The colors are
+        DEFAULT_PLOT_ROWS), show_names (default true), show_distances (default false), the names
+        (default from default_name()), baseline and offset. The colors are
         baseline + offset in OKLCH, with lightness kept in 0..1, chroma at least 0 and the hue
         in 0..360. Without offsets, they are all zero (every color is its baseline)."""
         state = data['state']
@@ -683,6 +705,7 @@ class Palette:
         for mode in DEFAULT_PLOT_ROWS:
             palette.set_plot_rows(mode, state.get(f'{mode}_mode_rows', DEFAULT_PLOT_ROWS[mode]))
         palette.show_names = state.get('show_names', True)
+        palette.show_distances = state.get('show_distances', False)
         names = state.get('names', {})
         for row, col in all_squares():
             row_names = names.get(row, [])
@@ -694,9 +717,9 @@ class Palette:
     def save(self, path: Path | str) -> None:
         """Write the palette to a TOML file and mark it as saved.
 
-        [state] (the selected color model, the rows of the example plots, the names and whether
-        they are shown, and the baselines and offsets in OKLCH) is read back; [derived] (absolute
-        colors, hex codes and out-of-gamut flags) is only written for convenience."""
+        [state] (the selected color model, the rows of the example plots, the names, whether names
+        and distances are shown, and the baselines and offsets in OKLCH) is read back; [derived]
+        (absolute colors, hex codes and out-of-gamut flags) is only written for convenience."""
         Path(path).write_text(self.to_toml())
         self._dirty = False
 
@@ -706,8 +729,8 @@ class Palette:
         return cls.from_dict(tomllib.loads(Path(path).read_text()))
 
     def replace_with(self, other: 'Palette') -> None:
-        """Take over the colors, baselines, color model, plot rows and names of another palette
-        (used by Load)."""
+        """Take over the colors, baselines, color model, plot rows, names and display options of
+        another palette (used by Load)."""
         self._oklch_by_square = dict(other._oklch_by_square)
         self._baseline_by_square = dict(other._baseline_by_square)
         self._column_hues = list(other._column_hues)
@@ -716,5 +739,6 @@ class Palette:
         self._plot_rows = {mode: list(rows) for mode, rows in other._plot_rows.items()}
         self._name_by_square = dict(other._name_by_square)
         self._show_names = other._show_names
+        self._show_distances = other._show_distances
         self._compute_offsets()
         self._dirty = False

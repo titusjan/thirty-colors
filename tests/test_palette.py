@@ -581,3 +581,23 @@ def test_names_default_when_missing_from_file(palette):
 def test_set_same_name_keeps_palette_clean(palette):
     palette.set_name('Pastel', 0, palette.name('Pastel', 0))
     assert not palette.dirty
+
+
+def test_distance_is_delta_e_ok(palette):
+    from coloraide import Color
+    expected = Color('oklch', palette.oklch('Pastel', 0)).delta_e(
+        Color('oklch', palette.oklch('Vivid', 8)), method='ok')
+    assert palette.distance(('Pastel', 0), ('Vivid', 8)) == pytest.approx(expected, abs=1e-9)
+    assert palette.distance(('Earth', 3), ('Earth', 3)) == 0
+
+
+def test_show_distances_is_saved_and_loaded(palette, tmp_path: Path):
+    assert not palette.show_distances
+    palette.show_distances = True
+    assert palette.dirty
+    path = tmp_path / 'state.toml'
+    palette.save(path)
+    assert Palette.load(path).show_distances
+    data = tomllib.loads(path.read_text())
+    del data['state']['show_distances']
+    assert not Palette.from_dict(data).show_distances

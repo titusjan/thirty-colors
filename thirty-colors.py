@@ -36,7 +36,12 @@ OUT_OF_GAMUT_PLOT_COLOR = '#808080'  # colors outside sRGB are plotted gray, dot
 INFO_COLUMN_WIDTH = '16rem'  # width of each of the two text columns in the info panel
 # row names, the columns, a copy of column 1 (to compare it with column 9), two row sliders
 GRID_STYLE = 'grid-template-columns: 5rem repeat(10, minmax(0, 1fr)) 9rem 9rem'
-COPY_BORDER = 'border: 2px dashed #9ca3af;'  # marks the copy of column 1
+COPY_BORDER_WIDTH = '2px'
+COPY_BORDER = f'border: {COPY_BORDER_WIDTH} dashed #9ca3af;'  # marks the copy of column 1
+# Gaps of the grid; the distances between neighboring squares need wider gaps to fit in
+GRID_GAPS = 'column-gap: 0.5rem; row-gap: 0.5rem'
+GRID_GAPS_WITH_DISTANCES = 'column-gap: 2rem; row-gap: 1.25rem'
+DISTANCE_SCALE = 100  # ΔE OK is shown × 100, with one decimal
 
 
 def _initial_palette() -> Palette:
@@ -267,11 +272,15 @@ class Editor:
             ui.space()
             ui.checkbox('Show names', value=palette.show_names,
                         on_change=self._show_names_changed)
+            ui.checkbox('Show distances', value=palette.show_distances,
+                        on_change=self._show_distances_changed)
             ui.button('Reset offsets', on_click=self._ask_reset_offsets).props('outline')
         self._square_views: dict[Square, list[SquareView]] = {}
         self._hue_controls: list[ChannelControl] = []
         self._row_controls: dict[str, list[ChannelControl]] = {}
-        with ui.element('div').classes('grid gap-2 items-end w-full').style(GRID_STYLE):
+        # (square, neighbor, label): ΔE OK between neighbors, in the gap between their squares
+        self._distance_labels: list[tuple[Square, Square, ui.label]] = []
+        with ui.element('div').classes('grid items-end w-full') as self._grid:
             ui.label('')
             for col in range(NUM_COLUMNS):
                 self._hue_controls.append(
@@ -281,10 +290,11 @@ class Editor:
             ui.label('')
             for row in ROW_NAMES:
                 ui.label(row).classes('font-bold self-center')
-                for col in list(range(NUM_COLUMNS)) + [0]:
+                for position, col in enumerate(list(range(NUM_COLUMNS)) + [0]):
                     is_copy = (row, col) in self._square_views
-                    self._square_views.setdefault((row, col), []).append(
-                        self._square_view(row, col, is_copy))
+                    view = self._square_view(row, col, is_copy)
+                    self._square_views.setdefault((row, col), []).append(view)
+                    self._add_distance_labels(view.element, row, col, position)
                 self._row_controls[row] = [
                     self._channel_control(channels[index].name, ControlKind.ROW, index, row=row)
                     for index in (1, 2)]
@@ -348,6 +358,7 @@ class Editor:
                 view.element.style(replace=f'background:{hex_code or OUT_OF_GAMUT_PATTERN};'
                                            f'{outline}{COPY_BORDER if view.is_copy else ""}')
             self._update_square_text(row, col)
+        self._update_distances()
         model = COLOR_MODELS[palette.color_model]
         for control in self._visible_controls():
             # A square without values in this model (outside sRGB, see has_channel_values) leaves
@@ -534,9 +545,47 @@ class Editor:
         self._palette.color_model = event.value
         self._build.refresh()
 
+    def _add_distance_labels(self, square_element: ui.element, row: str, col: int,
+                             position: int) -> None:
+        """Add labels for the distances to the square at the right (column 9: the copy of column
+        1) and to the square below, in the gaps of the grid. position is the column in the grid,
+        0..NUM_COLUMNS (the copy of column 1)."""
+        label_classes = 'absolute text-xs text-gray-700 flex items-center justify-center'
+        with square_element:
+            if position < NUM_COLUMNS:
+                label = ui.label().classes(label_classes).style(
+                    'left: 100%; top: 0; bottom: 0; width: 2rem')
+                self._distance_labels.append(((row, col), (row, (col + 1) % NUM_COLUMNS), label))
+            row_index = ROW_NAMES.index(row)
+            if row_index < len(ROW_NAMES) - 1:
+                # Positions are relative to the inside of the border, so the copy of column 1
+                # needs its border width added to line up with the other squares.
+                border = COPY_BORDER_WIDTH if position == NUM_COLUMNS else '0px'
+                label = ui.label().classes(label_classes).style(
+                    f'top: calc(100% + {border}); left: -{border}; right: -{border}; '
+                    'height: 1.25rem')
+                self._distance_labels.append(((row, col), (ROW_NAMES[row_index + 1], col), label))
+
+    def _update_distances(self) -> None:
+        """Fill in the distances between neighboring squares, or hide them, and set the gaps of
+        the grid to match."""
+        show_distances = self._palette.show_distances
+        self._grid.style(replace=f'{GRID_STYLE}; '
+                                 f'{GRID_GAPS_WITH_DISTANCES if show_distances else GRID_GAPS}')
+        for square, neighbor, label in self._distance_labels:
+            label.set_text(f'{self._palette.distance(square, neighbor) * DISTANCE_SCALE:.1f}')
+            label.set_visibility(show_distances)
+
+    def _show_distances_changed(self, event: events.ValueChangeEventArguments) -> None:
+        """Show or hide the distances between neighboring squares."""
+        self._palette.show_distances = event.value
+        self._update_distances()
+        self._unsaved_label.set_visibility(self._palette.dirty)
+
     def _square_view(self, row: str, col: int, is_copy: bool) -> SquareView:
         """Create the elements of a square in the grid; clicking it selects the square."""
-        element = ui.element('div').classes('w-full h-16 rounded cursor-pointer flex items-center')
+        element = ui.element('div').classes(
+            'relative w-full h-16 rounded cursor-pointer flex items-center')
         element.on('click', lambda: self._select(row, col))
         with element:
             with ui.row().classes('w-full px-2 no-wrap items-center justify-between gap-1') as text:
