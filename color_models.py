@@ -225,10 +225,10 @@ class ColorModel:
         this model rises steadily with the OKLCH hue, so this converges in a few steps."""
         oklch_hue = model_hue  # first guess
         for _ in range(20):
-            error = _hue_difference(model_hue, self.grey_hue_from_oklch(oklch_hue, lightness))
+            error = hue_difference(model_hue, self.grey_hue_from_oklch(oklch_hue, lightness))
             if abs(error) < 1e-9:
                 break
-            slope = _hue_difference(self.grey_hue_from_oklch(oklch_hue + 0.01, lightness),
+            slope = hue_difference(self.grey_hue_from_oklch(oklch_hue + 0.01, lightness),
                                     self.grey_hue_from_oklch(oklch_hue, lightness)) / 0.01
             oklch_hue = (oklch_hue + error / slope) % 360
         return oklch_hue
@@ -267,7 +267,7 @@ class ColorModel:
         return lines
 
 
-def _hue_difference(hue: float, other_hue: float) -> float:
+def hue_difference(hue: float, other_hue: float) -> float:
     """hue - other_hue in degrees, wrapped to -180..180."""
     return (hue - other_hue + 180) % 360 - 180
 
@@ -337,8 +337,8 @@ def delta_e_ok(oklch: Triplet, other_oklch: Triplet) -> float:
 
 
 def to_hex(rgb: RGB) -> str:
-    """sRGB (0..1) to a '#rrggbb' string."""
-    return '#%02x%02x%02x' % tuple(round(min(max(x, 0), 1) * 255) for x in rgb)
+    """sRGB (0..1) to a '#rrggbb' string; values outside 0..1 are clipped."""
+    return Color('srgb', list(rgb)).to_string(hex=True, fit='clip')
 
 
 def gamut_map_oklch(lightness: float, chroma: float, hue: float) -> RGB:

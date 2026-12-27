@@ -29,7 +29,7 @@ import tomlkit.items
 
 import color_models
 from color_models import (COLOR_MODELS, RGB, Channel, Triplet, delta_e_ok, gamut_map_oklch,
-                          oklch_to_rgb, to_hex)
+                          hue_difference, oklch_to_rgb, to_hex)
 
 ROW_NAMES = ('Pastel', 'Vivid', 'Earth')
 NUM_COLUMNS = 9
@@ -129,11 +129,6 @@ def _oklch_from_values(values: Triplet, color_model: str, old_hue: float) -> Tri
     if chroma <= GREY_CHROMA:
         hue = model.grey_hue_to_oklch(values[0], lightness) if model.has_hue else old_hue
     return lightness, chroma, hue
-
-
-def _hue_difference(hue: float, other_hue: float) -> float:
-    """hue - other_hue in degrees, wrapped to -180..180."""
-    return (hue - other_hue + 180) % 360 - 180
 
 
 def _average_hue(hues: list[float]) -> float:
@@ -264,7 +259,7 @@ class Palette:
         offset = [value - base for value, base in zip(_values(color, model_name),
                                                       self.baseline_values(*square))]
         if COLOR_MODELS[model_name].has_hue:
-            offset[0] = _hue_difference(offset[0], 0)
+            offset[0] = hue_difference(offset[0], 0)
         self._offset_by_square[square] = offset
 
     # ------------------------------------------------------------ properties
@@ -458,7 +453,7 @@ class Palette:
                 # when it is clipped (computing them again from the colors would lose that).
                 offset_value = value - self.baseline_values(row, col)[channel_index]
                 if model.has_hue and channel_index == 0:
-                    offset_value = _hue_difference(offset_value, 0)
+                    offset_value = hue_difference(offset_value, 0)
                 old_offset[channel_index] = offset_value
                 self._offset_by_square[row, col] = old_offset
 
@@ -668,7 +663,7 @@ class Palette:
         lightness, chroma, hue = self.oklch(row, col)
         base_lightness, base_chroma, base_hue = self.baseline_oklch(row, col)
         return [round(lightness - base_lightness, 6), round(chroma - base_chroma, 6),
-                round(_hue_difference(hue, base_hue), 6)]
+                round(hue_difference(hue, base_hue), 6)]
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Self:
