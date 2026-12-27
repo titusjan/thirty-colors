@@ -40,8 +40,8 @@ DEFAULT_PLOT_ROWS = {'dark': ['Pastel', 'Vivid'], 'light': ['Vivid', 'Earth']}
 
 
 def default_name(row: str, col: int) -> str:
-    """The name of a square until the user gives it one, such as 'Vivid, column 1'."""
-    return f'{row}, column {col + 1}'
+    """The name of a square until the user gives it one, such as 'vivid 1'."""
+    return f'{row.lower()} {col + 1}'
 NUM_GRADIENT_STEPS = 48  # number of flat color bands in a slider's gradient bar
 
 type Square = tuple[str, int]  # (row name, column index 0..NUM_COLUMNS-1)

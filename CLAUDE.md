@@ -56,8 +56,10 @@ Don't commit unless Pepijn asks for it. Never push.
 - Text next to the sliders has a fixed width, so the sliders never move.
 - Avoid `ui.notify` for warnings. Tell Pepijn if you do use it for one.
 - Every color has a name, edited in the info panel in place of a title. It starts as, for example,
-  "Vivid, column 1". Each square shows its name (at most two lines) at the left and its values in
+  "vivid 1". Each square shows its name (at most two lines) at the left and its values in
   the selected model (one line per channel) at the right, unless "Show names" is unchecked.
+- Column 1 is repeated after column 9 (dashed border), because hue is circular: this puts column 9
+  next to column 1. Clicking the copy selects column 1.
 
 ### State file
 

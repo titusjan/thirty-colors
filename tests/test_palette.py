@@ -558,7 +558,7 @@ def test_plot_rows_default_when_missing_from_file(palette):
 
 
 def test_names_are_saved_and_loaded(palette, tmp_path: Path):
-    assert palette.name('Vivid', 0) == 'Vivid, column 1' and palette.show_names
+    assert palette.name('Vivid', 0) == 'vivid 1' and palette.show_names
     palette.set_name('Vivid', 0, 'Brick red')
     palette.show_names = False
     assert palette.dirty
@@ -568,14 +568,14 @@ def test_names_are_saved_and_loaded(palette, tmp_path: Path):
     assert state['names']['Vivid'][0] == 'Brick red' and state['show_names'] is False
     loaded = Palette.load(path)
     assert loaded.name('Vivid', 0) == 'Brick red' and not loaded.show_names
-    assert loaded.name('Earth', 8) == 'Earth, column 9' and not loaded.dirty
+    assert loaded.name('Earth', 8) == 'earth 9' and not loaded.dirty
 
 
 def test_names_default_when_missing_from_file(palette):
     data = tomllib.loads(palette.to_toml())
     del data['state']['names'], data['state']['show_names']
     loaded = Palette.from_dict(data)
-    assert loaded.name('Pastel', 2) == 'Pastel, column 3' and loaded.show_names
+    assert loaded.name('Pastel', 2) == 'pastel 3' and loaded.show_names
 
 
 def test_set_same_name_keeps_palette_clean(palette):

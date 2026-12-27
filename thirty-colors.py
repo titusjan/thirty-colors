@@ -34,7 +34,9 @@ NAME_LIGHTNESS = 0.7  # text in the squares is black above this OKLCH lightness,
 BEYOND_RANGE_PROPS = 'input-class="text-orange-8" label-color="orange-8"'
 OUT_OF_GAMUT_PLOT_COLOR = '#808080'  # colors outside sRGB are plotted gray, dotted or open
 INFO_COLUMN_WIDTH = '16rem'  # width of each of the two text columns in the info panel
-GRID_STYLE = 'grid-template-columns: 5rem repeat(9, minmax(0, 1fr)) 9rem 9rem'
+# row names, the columns, a copy of column 1 (to compare it with column 9), two row sliders
+GRID_STYLE = 'grid-template-columns: 5rem repeat(10, minmax(0, 1fr)) 9rem 9rem'
+COPY_BORDER = 'border: 2px dashed #9ca3af;'  # marks the copy of column 1
 
 
 def _initial_palette() -> Palette:
@@ -101,6 +103,16 @@ class Edit:
     control: 'ChannelControl'
     square: Square  # the selected square when the value was given
     value: float
+
+
+@dataclass
+class SquareView:
+    """The elements that show one square of the grid; column 1 has a second one, its copy."""
+    element: ui.element
+    text: ui.row  # name_label and value_label
+    name_label: ui.label
+    value_label: ui.label
+    is_copy: bool
 
 
 @dataclass
@@ -256,10 +268,7 @@ class Editor:
             ui.checkbox('Show names', value=palette.show_names,
                         on_change=self._show_names_changed)
             ui.button('Reset offsets', on_click=self._ask_reset_offsets).props('outline')
-        self._square_elements: dict[Square, ui.element] = {}
-        self._square_texts: dict[Square, ui.row] = {}
-        self._name_labels: dict[Square, ui.label] = {}
-        self._value_labels: dict[Square, ui.label] = {}
+        self._square_views: dict[Square, list[SquareView]] = {}
         self._hue_controls: list[ChannelControl] = []
         self._row_controls: dict[str, list[ChannelControl]] = {}
         with ui.element('div').classes('grid gap-2 items-end w-full').style(GRID_STYLE):
@@ -267,25 +276,15 @@ class Editor:
             for col in range(NUM_COLUMNS):
                 self._hue_controls.append(
                     self._channel_control(f'Hue {col + 1}', ControlKind.COLUMN, 0, col=col))
+            ui.label('Column 1').classes('text-xs text-gray-500')
             ui.label('')
             ui.label('')
             for row in ROW_NAMES:
                 ui.label(row).classes('font-bold self-center')
-                for col in range(NUM_COLUMNS):
-                    square_element = ui.element('div').classes(
-                        'w-full h-16 rounded cursor-pointer flex items-center')
-                    square_element.on('click', lambda row=row, col=col: self._select(row, col))
-                    self._square_elements[row, col] = square_element
-                    with square_element:
-                        with ui.row().classes('w-full px-2 no-wrap items-center justify-between '
-                                              'gap-1') as square_text:
-                            # at most two lines (names are one or two words), cut off with '…'
-                            self._name_labels[row, col] = ui.label().classes(
-                                'text-sm font-medium leading-tight line-clamp-2 break-words')
-                            # one line per channel of the selected color model
-                            self._value_labels[row, col] = ui.label().classes(
-                                'text-xs leading-tight text-left whitespace-pre shrink-0')
-                        self._square_texts[row, col] = square_text
+                for col in list(range(NUM_COLUMNS)) + [0]:
+                    is_copy = (row, col) in self._square_views
+                    self._square_views.setdefault((row, col), []).append(
+                        self._square_view(row, col, is_copy))
                 self._row_controls[row] = [
                     self._channel_control(channels[index].name, ControlKind.ROW, index, row=row)
                     for index in (1, 2)]
@@ -342,10 +341,12 @@ class Editor:
         With draw_gradients False, the gradient bars are redrawn later, by _idle_timer()."""
         palette = self._palette
         self._busy = True
-        for (row, col), square_element in self._square_elements.items():
+        for (row, col), views in self._square_views.items():
             hex_code = palette.hex(row, col)
             outline = 'outline: 3px solid #2563eb;' if (row, col) == self._selected_square else ''
-            square_element.style(replace=f'background:{hex_code or OUT_OF_GAMUT_PATTERN};{outline}')
+            for view in views:
+                view.element.style(replace=f'background:{hex_code or OUT_OF_GAMUT_PATTERN};'
+                                           f'{outline}{COPY_BORDER if view.is_copy else ""}')
             self._update_square_text(row, col)
         model = COLOR_MODELS[palette.color_model]
         for control in self._visible_controls():
@@ -533,24 +534,38 @@ class Editor:
         self._palette.color_model = event.value
         self._build.refresh()
 
+    def _square_view(self, row: str, col: int, is_copy: bool) -> SquareView:
+        """Create the elements of a square in the grid; clicking it selects the square."""
+        element = ui.element('div').classes('w-full h-16 rounded cursor-pointer flex items-center')
+        element.on('click', lambda: self._select(row, col))
+        with element:
+            with ui.row().classes('w-full px-2 no-wrap items-center justify-between gap-1') as text:
+                # at most two lines (names are one or two words), cut off with '…'
+                name_label = ui.label().classes(
+                    'text-sm font-medium leading-tight line-clamp-2 break-words')
+                # one line per channel of the selected color model
+                value_label = ui.label().classes(
+                    'text-xs leading-tight text-left whitespace-pre shrink-0')
+        return SquareView(element, text, name_label, value_label, is_copy)
+
     def _update_square_text(self, row: str, col: int) -> None:
         """Write a square's name and its values in the selected model in it, in black or white
         depending on its lightness, and its name in its tooltip with the hex code."""
         palette = self._palette
         hex_code = palette.hex(row, col)
-        self._square_elements[row, col].props(f'title="{html.escape(palette.name(row, col))}'
-                                              f': {hex_code or "outside sRGB"}"')
-        self._name_labels[row, col].set_text(palette.name(row, col))
         model_name = palette.color_model
-        self._value_labels[row, col].set_text(
-            '\n'.join(COLOR_MODELS[model_name].value_lines(
-                palette.channel_values(row, col, model_name)))
+        values = ('\n'.join(COLOR_MODELS[model_name].value_lines(
+            palette.channel_values(row, col, model_name)))
             if palette.has_channel_values(row, col, model_name) else '')
-        square_text = self._square_texts[row, col]
         lightness = palette.oklch(row, col)[0]
         text_color = '#000000' if lightness > NAME_LIGHTNESS else '#ffffff'
-        square_text.style(replace=f'color: {text_color}')
-        square_text.set_visibility(palette.show_names)
+        for view in self._square_views[row, col]:
+            view.element.props(f'title="{html.escape(palette.name(row, col))}'
+                               f': {hex_code or "outside sRGB"}"')
+            view.name_label.set_text(palette.name(row, col))
+            view.value_label.set_text(values)
+            view.text.style(replace=f'color: {text_color}')
+            view.text.set_visibility(palette.show_names)
 
     def _name_changed(self, event: events.ValueChangeEventArguments) -> None:
         """Rename the selected square while the user types its name."""
@@ -564,8 +579,9 @@ class Editor:
     def _show_names_changed(self, event: events.ValueChangeEventArguments) -> None:
         """Show or hide the names in the squares of the grid."""
         self._palette.show_names = event.value
-        for square_text in self._square_texts.values():
-            square_text.set_visibility(event.value)
+        for views in self._square_views.values():
+            for view in views:
+                view.text.set_visibility(event.value)
         self._unsaved_label.set_visibility(self._palette.dirty)
 
     def _plot_rows_changed(self, mode: str) -> None:
