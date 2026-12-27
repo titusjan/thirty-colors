@@ -250,6 +250,13 @@ class ColorModel:
                 notation=True, precision=[1, 2, 1], rounding='decimal')
         return ', '.join(self.value_lines(values))
 
+    @property
+    def value_letters(self) -> str:
+        """The first letters of the channels in the order of value_lines(), e.g. 'HWB'."""
+        if self.space == 'munsell':
+            return 'HVC'
+        return ''.join(self.channels[index].name[0] for index in self.display_order)
+
     def value_lines(self, values: Triplet) -> list[str]:
         """Channel values as one line per channel, e.g. ['H 40.0', 'S 80.0', 'L 50.0'].
 

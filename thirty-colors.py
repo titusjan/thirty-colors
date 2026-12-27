@@ -272,6 +272,8 @@ class Editor:
             ui.space()
             ui.checkbox('Show names', value=palette.show_names,
                         on_change=self._show_names_changed)
+            ui.checkbox(f'Show {model.value_letters}', value=palette.show_values,
+                        on_change=self._show_values_changed)
             ui.checkbox('Show distances', value=palette.show_distances,
                         on_change=self._show_distances_changed)
             ui.button('Reset offsets', on_click=self._ask_reset_offsets).props('outline')
@@ -614,7 +616,8 @@ class Editor:
             view.name_label.set_text(palette.name(row, col))
             view.value_label.set_text(values)
             view.text.style(replace=f'color: {text_color}')
-            view.text.set_visibility(palette.show_names)
+            view.name_label.set_visibility(palette.show_names)
+            view.value_label.set_visibility(palette.show_values)
 
     def _name_changed(self, event: events.ValueChangeEventArguments) -> None:
         """Rename the selected square while the user types its name."""
@@ -630,7 +633,15 @@ class Editor:
         self._palette.show_names = event.value
         for views in self._square_views.values():
             for view in views:
-                view.text.set_visibility(event.value)
+                view.name_label.set_visibility(event.value)
+        self._unsaved_label.set_visibility(self._palette.dirty)
+
+    def _show_values_changed(self, event: events.ValueChangeEventArguments) -> None:
+        """Show or hide the values in the selected color model in the squares of the grid."""
+        self._palette.show_values = event.value
+        for views in self._square_views.values():
+            for view in views:
+                view.value_label.set_visibility(event.value)
         self._unsaved_label.set_visibility(self._palette.dirty)
 
     def _plot_rows_changed(self, mode: str) -> None:

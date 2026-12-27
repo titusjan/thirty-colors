@@ -141,3 +141,10 @@ def test_value_lines():
     assert COLOR_MODELS['HWB'].value_lines((10, 2, 20)) == ['H 10.0', 'W 2.0', 'B 20.0']
     assert COLOR_MODELS['Munsell'].value_lines((18, 14, 4)) == ['H 5R', 'V 4', 'C 14']
     assert COLOR_MODELS['Munsell'].value_lines((18, 0, 4)) == ['H N', 'V 4']
+
+
+def test_value_letters():
+    assert COLOR_MODELS['OkHWB'].value_letters == 'HWB'
+    assert COLOR_MODELS['OKLCH'].value_letters == 'LCH'
+    assert COLOR_MODELS['Munsell'].value_letters == 'HVC'
+    assert COLOR_MODELS['RGB'].value_letters == 'RGB'

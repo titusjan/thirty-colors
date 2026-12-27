@@ -193,6 +193,7 @@ class Palette:
         self._plot_rows = {mode: list(rows) for mode, rows in DEFAULT_PLOT_ROWS.items()}
         self._name_by_square = {(row, col): default_name(row, col) for row, col in all_squares()}
         self._show_names = True  # whether the names are written in the squares of the grid
+        self._show_values = False  # whether the values in the selected model are written there
         self._show_distances = False  # whether the distances between neighbors are shown
         self._dirty = False
 
@@ -315,6 +316,19 @@ class Palette:
         """Show or hide the names in the squares of the grid."""
         if show_names != self._show_names:
             self._show_names = show_names
+            self._dirty = True
+
+    @property
+    def show_values(self) -> bool:
+        """Whether the values in the selected color model are written in the squares of the
+        grid."""
+        return self._show_values
+
+    @show_values.setter
+    def show_values(self, show_values: bool) -> None:
+        """Show or hide the values in the selected color model in the squares of the grid."""
+        if show_values != self._show_values:
+            self._show_values = show_values
             self._dirty = True
 
     @property
@@ -622,6 +636,8 @@ class Palette:
             state[f'{mode}_mode_rows'].comment(f'rows in the {mode} mode plots')
         show_names = tomlkit.item(self._show_names)  # state[...] would give a plain bool
         state.add('show_names', show_names.comment('names written in the squares of the grid'))
+        show_values = tomlkit.item(self._show_values)
+        state.add('show_values', show_values.comment('values written in the squares of the grid'))
         show_distances = tomlkit.item(self._show_distances)
         state.add('show_distances',
                   show_distances.comment('distances between neighbors in the grid'))
@@ -670,7 +686,8 @@ class Palette:
         """Create a palette from the parsed contents of a state file written by save().
 
         Only [state] is read: selected_color_model, the rows of the example plots (default
-        DEFAULT_PLOT_ROWS), show_names (default true), show_distances (default false), the names
+        DEFAULT_PLOT_ROWS), show_names (default true), show_values and show_distances (default
+        false), the names
         (default from default_name()), baseline and offset. The colors are
         baseline + offset in OKLCH, with lightness kept in 0..1, chroma at least 0 and the hue
         in 0..360. Without offsets, they are all zero (every color is its baseline)."""
@@ -700,6 +717,7 @@ class Palette:
         for mode in DEFAULT_PLOT_ROWS:
             palette.set_plot_rows(mode, state.get(f'{mode}_mode_rows', DEFAULT_PLOT_ROWS[mode]))
         palette.show_names = state.get('show_names', True)
+        palette.show_values = state.get('show_values', False)
         palette.show_distances = state.get('show_distances', False)
         names = state.get('names', {})
         for row, col in all_squares():
@@ -734,6 +752,7 @@ class Palette:
         self._plot_rows = {mode: list(rows) for mode, rows in other._plot_rows.items()}
         self._name_by_square = dict(other._name_by_square)
         self._show_names = other._show_names
+        self._show_values = other._show_values
         self._show_distances = other._show_distances
         self._compute_offsets()
         self._dirty = False

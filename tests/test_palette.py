@@ -601,3 +601,15 @@ def test_show_distances_is_saved_and_loaded(palette, tmp_path: Path):
     data = tomllib.loads(path.read_text())
     del data['state']['show_distances']
     assert not Palette.from_dict(data).show_distances
+
+
+def test_show_values_is_saved_and_loaded(palette, tmp_path: Path):
+    assert not palette.show_values
+    palette.show_values = True
+    assert palette.dirty
+    path = tmp_path / 'state.toml'
+    palette.save(path)
+    assert Palette.load(path).show_values
+    data = tomllib.loads(path.read_text())
+    del data['state']['show_values']
+    assert not Palette.from_dict(data).show_values

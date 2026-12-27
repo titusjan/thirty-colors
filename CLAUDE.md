@@ -56,8 +56,9 @@ Don't commit unless Pepijn asks for it. Never push.
 - Text next to the sliders has a fixed width, so the sliders never move.
 - Avoid `ui.notify` for warnings. Tell Pepijn if you do use it for one.
 - Every color has a name, edited in the info panel in place of a title. It starts as, for example,
-  "Vivid 1". Each square shows its name (at most two lines) at the left and its values in
-  the selected model (one line per channel) at the right, unless "Show names" is unchecked.
+  "Vivid 1". Each square shows its name (at most two lines, "Show names") at the left and its
+  values in the selected model (one line per channel, "Show HWB" etc., off by default) at the
+  right. Hiding the values leaves room for the names in a narrow window.
 - Column 1 is repeated after column 9 (dashed border), because hue is circular: this puts column 9
   next to column 1. Clicking the copy selects column 1.
 - "Show distances" writes the distance between neighboring squares (left/right, column 9 to the
@@ -68,8 +69,8 @@ Don't commit unless Pepijn asks for it. Never push.
 ### State file
 
 - `[state]` in `state.toml` is read back when loading: the color model, the rows in the plots, the
-  names, whether names and distances are shown, and the baselines and offsets in OKLCH. Missing
-  names get the default ones.
+  names, whether names, values and distances are shown, and the baselines and offsets in OKLCH.
+  Missing names get the default ones.
 - `[derived]` is only written, never read: the absolute colors, hex codes and out-of-gamut flags.
 - Older layouts of the file are not supported.
 
