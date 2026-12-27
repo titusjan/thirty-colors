@@ -1,0 +1,174 @@
+# State of the palette editor (thirty-colors.py).
+# [state] is read back when loading; all values in it are OKLCH:
+# [lightness (0..1), chroma, hue (degrees)]. The colors of the palette are
+# baseline + offset.
+# [derived] is computed from [state] and only written for convenience; it is
+# ignored when loading.
+
+[state]
+selected_color_model = "OkHWB" # OKLCH, Okhsl, Okhsv, OkHWB, Munsell, HSL, HSV, HWB, RGB
+dark_mode_rows = ["Pastel"] # rows in the dark mode plots
+light_mode_rows = ["Vivid"] # rows in the light mode plots
+show_names = false # names written in the squares of the grid
+show_values = false # values written in the squares of the grid
+show_distances = true # distances between neighbors in the grid
+
+[state.names]
+# Per row, the name of each column's color.
+Pastel = [
+    "Pastel 1",
+    "Pastel 2",
+    "Pastel 3",
+    "Pastel 4",
+    "Pastel 5",
+    "Pastel 6",
+    "Pastel 7",
+    "Pastel 8",
+    "Pastel 9",
+]
+Vivid = [
+    "Red",
+    "Orange",
+    "Yellow",
+    "Vivid 4",
+    "Vivid 5",
+    "Vivid 6",
+    "Vivid 7",
+    "Vivid 8",
+    "Vivid 9",
+]
+Earth = [
+    "Earth 1",
+    "Earth 2",
+    "Earth 3",
+    "Earth 4",
+    "Earth 5",
+    "Earth 6",
+    "Earth 7",
+    "Earth 8",
+    "Earth 9",
+]
+
+[state.baseline]
+# Per row, the baseline of each column: the grid sliders, not part of the palette.
+# The grid sliders work in the selected color model, where one value per slider
+# gives each square of its column or row a different OKLCH color, so the baselines
+# are stored per square. When loading, the grid sliders get their averages.
+Pastel = [
+    [0.822444, 0.09923, 25.000014],
+    [0.87327, 0.087225, 62.999982],
+    [0.960141, 0.109372, 103.0],
+    [0.937318, 0.127803, 138.000008],
+    [0.934352, 0.096781, 172.999985],
+    [0.879951, 0.079076, 225.000022],
+    [0.823785, 0.088832, 257.000778],
+    [0.82679, 0.106724, 303.999996],
+    [0.842457, 0.109224, 345.0],
+]
+Vivid = [
+    [0.629964, 0.255388, 25.000014],
+    [0.766688, 0.174886, 62.999982],
+    [0.925477, 0.194579, 103.0],
+    [0.88328, 0.272926, 138.000008],
+    [0.891446, 0.171172, 172.999985],
+    [0.78265, 0.148286, 225.000022],
+    [0.606847, 0.21542, 257.001664],
+    [0.568212, 0.296735, 303.999996],
+    [0.666568, 0.283449, 345.0],
+]
+Earth = [
+    [0.462941, 0.187674, 25.000014],
+    [0.556935, 0.127039, 62.999982],
+    [0.665383, 0.139894, 103.0],
+    [0.636622, 0.196709, 138.000008],
+    [0.64219, 0.12331, 172.999985],
+    [0.567866, 0.107591, 225.000022],
+    [0.44697, 0.158665, 257.001362],
+    [0.420218, 0.219444, 303.999996],
+    [0.488177, 0.207587, 345.0],
+]
+
+[state.offset]
+# Per row, the offset of each column: absolute - baseline, as [lightness, chroma,
+# hue (-180..180)]. When loading without offsets, they are all zero.
+Pastel = [
+    [-0.026008, 0.017546, -1.4e-05],
+    [0.0, 0.0, 1.8e-05],
+    [0.0, 0.0, 0.0],
+    [0.0, 0.0, -8e-06],
+    [0.016552, -0.02612, 1.5e-05],
+    [0.011908, -0.008149, -2.2e-05],
+    [1e-06, 0.0, -0.000778],
+    [0.0, 1e-06, 4e-06],
+    [0.0, 0.0, 0.0],
+]
+Vivid = [
+    [0.0, -1e-06, -1.4e-05],
+    [0.0, -1e-06, 1.8e-05],
+    [0.0, 0.0, 0.0],
+    [0.0, 0.0, -8e-06],
+    [0.0, 0.0, 1.5e-05],
+    [0.0, 0.0, -2.2e-05],
+    [7e-06, -4e-06, -0.000835],
+    [1e-06, -1e-06, 4e-06],
+    [0.0, -1e-06, 0.0],
+]
+Earth = [
+    [-2e-06, 2e-06, -1.4e-05],
+    [0.0, 0.0, 1.8e-05],
+    [1e-06, 1e-06, 0.0],
+    [0.0, 2e-06, -8e-06],
+    [0.0, 1e-06, 1.5e-05],
+    [-1e-06, 0.0, -2.2e-05],
+    [4e-06, -2e-06, -0.000476],
+    [-3e-06, 3e-06, 4e-06],
+    [-2e-06, 3e-06, 0.0],
+]
+
+[derived.absolute]
+# Per row, the color of each column (its absolute color): baseline + offset.
+Pastel = [
+    [0.796436, 0.116776, 25.0],
+    [0.87327, 0.087225, 63.0],
+    [0.960141, 0.109372, 103.0],
+    [0.937318, 0.127803, 138.0],
+    [0.950904, 0.070661, 173.0],
+    [0.891859, 0.070927, 225.0],
+    [0.823786, 0.088832, 257.0],
+    [0.82679, 0.106725, 304.0],
+    [0.842457, 0.109224, 345.0],
+]
+Vivid = [
+    [0.629964, 0.255387, 25.0],
+    [0.766688, 0.174885, 63.0],
+    [0.925477, 0.194579, 103.0],
+    [0.88328, 0.272926, 138.0],
+    [0.891446, 0.171172, 173.0],
+    [0.78265, 0.148286, 225.0],
+    [0.606854, 0.215416, 257.000829],
+    [0.568213, 0.296734, 304.0],
+    [0.666568, 0.283448, 345.0],
+]
+Earth = [
+    [0.462939, 0.187676, 25.0],
+    [0.556935, 0.127039, 63.0],
+    [0.665384, 0.139895, 103.0],
+    [0.636622, 0.196711, 138.0],
+    [0.64219, 0.123311, 173.0],
+    [0.567865, 0.107591, 225.0],
+    [0.446974, 0.158663, 257.000886],
+    [0.420215, 0.219447, 304.0],
+    [0.488175, 0.20759, 345.0],
+]
+
+[derived.hex]
+# sRGB of the absolute colors; an empty string for colors outside sRGB.
+Pastel = ["#ff9e96", "#ffc999", "#fff69d", "#c0ffaa", "#beffea", "#a9e6ff", "#a1c8ff", "#d5b5ff", "#ffaedc"]
+Vivid = ["#ff002b", "#ff9600", "#ffea00", "#6cff00", "#00ffd0", "#00cbff", "#007cff", "#a000ff", "#ff00bb"]
+Earth = ["#a90019", "#a66000", "#a49600", "#43a500", "#00a586", "#0083a6", "#0050aa", "#6900aa", "#a8007a"]
+
+[derived.out_of_gamut]
+# True where the absolute color is outside sRGB.
+Pastel = [false, false, false, false, false, false, false, false, false]
+Vivid = [false, false, false, false, false, false, false, false, false]
+Earth = [false, false, false, false, false, false, false, false, false]
